@@ -1,5 +1,6 @@
-
+import json
 from fastapi import APIRouter
+from fastapi.responses import StreamingResponse
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.conversation import ConversationService
@@ -45,3 +46,27 @@ async def get_conversation(session_id: str):
 async def delete_conversation(session_id: str):
 
     return conversation_service.delete_conversation(session_id)
+
+
+@router.post("/api/chat/stream")
+async def stream_chat(request: ChatRequest):
+
+    async def event_generator():
+
+        async for event in conversation_service.stream_chat(
+            message=request.message,
+            session_id=request.session_id
+        ):
+
+            yield f"data: {json.dumps(event)}\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no"
+        }
+    )
+
+

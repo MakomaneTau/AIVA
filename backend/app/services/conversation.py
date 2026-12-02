@@ -117,6 +117,7 @@ class ConversationService:
         }
 
 
+    
     def list_conversations(self):
 
         with get_db_connection() as connection:
@@ -203,3 +204,113 @@ class ConversationService:
             "message": "Conversation deleted successfully",
             "session_id": session_id
         }
+
+    
+    async def stream_chat(self, message: str, session_id: str | None):
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        if session_id is None:
+            session_id = str(uuid4())
+            history = []
+
+            with get_db_connection() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO conversations
+                    (id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (session_id, message[:100], now, now)
+                )
+
+        else:
+            with get_db_connection() as connection:
+
+                conversation = connection.execute(
+                    "SELECT id FROM conversations WHERE id = ?",
+                    (session_id,)
+                ).fetchone()
+
+                if conversation is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Conversation not found"
+                    )
+
+                rows = connection.execute(
+                    """
+                    SELECT role, content FROM messages
+                    WHERE conversation_id = ?
+                    ORDER BY id ASC
+                    """,
+                    (session_id,)
+                ).fetchall()
+
+                history = [dict(row) for row in rows]
+
+        with get_db_connection() as connection:
+            connection.execute(
+                """
+                INSERT INTO messages
+                (conversation_id, role, content, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                (session_id, "user", message, now)
+            )
+
+        messages = history + [
+            {"role": "user", "content": message}
+        ]
+
+        answer_parts = []
+
+        try:
+            async for chunk in self.ai.generate_stream(messages):
+                answer_parts.append(chunk)
+                yield {
+                    "type": "token",
+                    "content": chunk
+                }
+
+            answer = "".join(answer_parts)
+
+            with get_db_connection() as connection:
+                connection.execute(
+                    """
+                    INSERT INTO messages
+                    (conversation_id, role, content, created_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        "assistant",
+                        answer,
+                        datetime.now(timezone.utc).isoformat()
+                    )
+                )
+
+                connection.execute(
+                    """
+                    UPDATE conversations
+                    SET updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (
+                        datetime.now(timezone.utc).isoformat(),
+                        session_id
+                    )
+                )
+
+            yield {
+                "type": "done",
+                "session_id": session_id
+            }
+
+        except Exception as error:
+            yield {
+                "type": "error",
+                "message": str(error)
+            }
+
+
