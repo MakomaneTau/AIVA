@@ -1,5 +1,6 @@
 
 import json
+import subprocess
 from pathlib import Path
 
 import httpx
@@ -117,6 +118,12 @@ class AIVAVoiceAssistant:
             print(f"Backend error: {error.response.text}")
             return None
 
+    def speak(self, text: str):
+        try:
+            self.tts.speak(text)
+        except (OSError, RuntimeError, UnicodeError, subprocess.CalledProcessError) as error:
+            print(f"Could not play speech. {error}")
+
     def run(self):
         print("\n================================")
         print("       AIVA VOICE ASSISTANT")
@@ -145,7 +152,7 @@ class AIVAVoiceAssistant:
                 command = user_message.lower().strip()
 
                 if command in ["exit", "quit", "stop"]:
-                    self.tts.speak("Goodbye! Talk to you later.")
+                    self.speak("Goodbye! Talk to you later.")
                     break
 
                 if command in [
@@ -153,7 +160,7 @@ class AIVAVoiceAssistant:
                     "start a new conversation"
                 ]:
                     self.clear_active_session()
-                    self.tts.speak("Of course. Let's start a new conversation.")
+                    self.speak("Of course. Let's start a new conversation.")
                     continue
 
                 print("\nAIVA is thinking...")
@@ -162,7 +169,7 @@ class AIVAVoiceAssistant:
 
                 if answer:
                     print(f"\nAIVA: {answer}\n")
-                    self.tts.speak(answer)
+                    self.speak(answer)
 
         except KeyboardInterrupt:
             print("\nShutting down AIVA...")

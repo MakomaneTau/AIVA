@@ -1,3 +1,4 @@
+import os
 import re
 import subprocess
 import sys
@@ -22,7 +23,8 @@ class TextToSpeechService:
                 "--output_file", str(output_file)
             ],
             input=text,
-            text=True,
+            encoding="utf-8",
+            env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             check=True
         )
 
