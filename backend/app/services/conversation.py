@@ -1,0 +1,117 @@
+
+from datetime import datetime, timezone
+from uuid import uuid4
+
+from fastapi import HTTPException
+
+from app.database.connection import get_db_connection
+from app.services.ai.ollama import OllamaService
+from app.core.config import OLLAMA_MODEL
+
+
+class ConversationService:
+
+    def __init__(self):
+        self.ai = OllamaService()
+
+    async def chat(self, message: str, session_id: str | None):
+
+        now = datetime.now(timezone.utc).isoformat()
+
+        if session_id is None:
+            session_id = str(uuid4())
+            history = []
+
+        else:
+            with get_db_connection() as connection:
+
+                conversation = connection.execute(
+                    "SELECT id FROM conversations WHERE id = ?",
+                    (session_id,)
+                ).fetchone()
+
+                if conversation is None:
+                    raise HTTPException(
+                        status_code=404,
+                        detail="Conversation not found"
+                    )
+
+                rows = connection.execute(
+                    """
+                    SELECT role, content
+                    FROM messages
+                    WHERE conversation_id = ?
+                    ORDER BY id ASC
+                    """,
+                    (session_id,)
+                ).fetchall()
+
+                history = [
+                    {
+                        "role": row["role"],
+                        "content": row["content"]
+                    }
+                    for row in rows
+                ]
+
+        messages = history + [
+            {
+                "role": "user",
+                "content": message
+            }
+        ]
+
+        try:
+            answer = await self.ai.generate_response(messages)
+
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail=f"AI service unavailable: {error}"
+            )
+
+        with get_db_connection() as connection:
+
+            if not history:
+                connection.execute(
+                    """
+                    INSERT INTO conversations
+                    (id, title, created_at, updated_at)
+                    VALUES (?, ?, ?, ?)
+                    """,
+                    (
+                        session_id,
+                        message[:100],
+                        now,
+                        now
+                    )
+                )
+
+            else:
+                connection.execute(
+                    """
+                    UPDATE conversations
+                    SET updated_at = ?
+                    WHERE id = ?
+                    """,
+                    (now, session_id)
+                )
+
+            connection.executemany(
+                """
+                INSERT INTO messages
+                (conversation_id, role, content, created_at)
+                VALUES (?, ?, ?, ?)
+                """,
+                [
+                    (session_id, "user", message, now),
+                    (session_id, "assistant", answer, now)
+                ]
+            )
+
+        return {
+            "session_id": session_id,
+            "response": answer,
+            "provider": "ollama",
+            "model": OLLAMA_MODEL
+        }
