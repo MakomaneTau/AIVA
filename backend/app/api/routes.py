@@ -4,6 +4,8 @@ from fastapi.responses import StreamingResponse
 
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.conversation import ConversationService
+from app.schemas.memory import MemoryCreate, MemoryUpdate
+from app.services.memory.memory_service import MemoryService
 
 router = APIRouter()
 
@@ -70,3 +72,34 @@ async def stream_chat(request: ChatRequest):
     )
 
 
+memory_service = MemoryService()
+
+
+@router.post("/api/memories")
+async def create_memory(request: MemoryCreate):
+    return memory_service.save_memory(
+        content=request.content,
+        category=request.category
+    )
+
+
+@router.get("/api/memories")
+async def list_memories():
+    return memory_service.get_memories()
+
+
+@router.put("/api/memories/{memory_id}")
+async def update_memory(
+    memory_id: int,
+    request: MemoryUpdate
+):
+    return memory_service.update_memory(
+        memory_id=memory_id,
+        content=request.content,
+        category=request.category
+    )
+
+
+@router.delete("/api/memories/{memory_id}")
+async def delete_memory(memory_id: int):
+    return memory_service.delete_memory(memory_id)

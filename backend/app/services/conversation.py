@@ -9,6 +9,7 @@ from app.database.connection import get_db_connection
 from app.services.ai.ollama import OllamaService
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
+from app.services.memory.memory_service import MemoryService
 
 
 class ConversationService:
@@ -21,6 +22,7 @@ class ConversationService:
 
     def __init__(self):
         self.ai = OllamaService()
+        self.memory = MemoryService()
 
     @staticmethod
     def normalize(text):
@@ -170,10 +172,42 @@ class ConversationService:
                     for row in rows
                 ]
 
+
+        relevant_memories = self.memory.retrieve_relevant_memories(
+            message,
+            limit=5
+        )
+
+        memory_context = ""
+
+        if relevant_memories:
+            memory_items = "\n".join(
+                f"- {memory['content']}"
+                for memory in relevant_memories
+            )
+
+            memory_context = f"""
+
+        RELEVANT LONG-TERM MEMORIES
+
+        The following information was explicitly saved for future
+        conversations. Use it when relevant to the user's request.
+
+        {memory_items}
+
+        Do not force memories into unrelated answers.
+        """
+
         messages = [
-            {"role": "system", "content": AIVA_SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": AIVA_SYSTEM_PROMPT + memory_context
+            },
             *history,
-            {"role": "user", "content": message},
+            {
+                "role": "user",
+                "content": message
+            }
         ]
 
         try:
@@ -381,11 +415,44 @@ class ConversationService:
                 (session_id, "user", message, now)
             )
 
+
+        relevant_memories = self.memory.retrieve_relevant_memories(
+            message,
+            limit=5
+        )
+
+        memory_context = ""
+
+        if relevant_memories:
+            memory_items = "\n".join(
+                f"- {memory['content']}"
+                for memory in relevant_memories
+            )
+
+            memory_context = f"""
+
+        RELEVANT LONG-TERM MEMORIES
+
+        The following information was explicitly saved for future
+        conversations. Use it when relevant to the user's request.
+
+        {memory_items}
+
+        Do not force memories into unrelated answers.
+        """
+
         messages = [
-            {"role": "system", "content": AIVA_SYSTEM_PROMPT},
+            {
+                "role": "system",
+                "content": AIVA_SYSTEM_PROMPT + memory_context
+            },
             *history,
-            {"role": "user", "content": message},
+            {
+                "role": "user",
+                "content": message
+            }
         ]
+
 
         answer_parts = []
 
