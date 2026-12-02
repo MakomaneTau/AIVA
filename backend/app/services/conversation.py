@@ -1,4 +1,4 @@
-
+import httpx
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -64,12 +64,17 @@ class ConversationService:
         try:
             answer = await self.ai.generate_response(messages)
 
-        except Exception as error:
+        except httpx.TimeoutException:
             raise HTTPException(
-                status_code=503,
-                detail=f"AI service unavailable: {error}"
+                status_code=504,
+                detail="AIVA's AI service timed out."
             )
 
+        except httpx.RequestError:
+            raise HTTPException(
+                status_code=503,
+                detail="AIVA cannot connect to the local AI service."
+            )
         with get_db_connection() as connection:
 
             if not history:
