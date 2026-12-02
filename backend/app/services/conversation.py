@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from app.database.connection import get_db_connection
 from app.services.ai.ollama import OllamaService
 from app.core.config import OLLAMA_MODEL
+from app.core.system_prompt import AIVA_SYSTEM_PROMPT
 
 
 class ConversationService:
@@ -54,11 +55,10 @@ class ConversationService:
                     for row in rows
                 ]
 
-        messages = history + [
-            {
-                "role": "user",
-                "content": message
-            }
+        messages = [
+            {"role": "system", "content": AIVA_SYSTEM_PROMPT},
+            *history,
+            {"role": "user", "content": message},
         ]
 
         try:
@@ -264,8 +264,10 @@ class ConversationService:
                 (session_id, "user", message, now)
             )
 
-        messages = history + [
-            {"role": "user", "content": message}
+        messages = [
+            {"role": "system", "content": AIVA_SYSTEM_PROMPT},
+            *history,
+            {"role": "user", "content": message},
         ]
 
         answer_parts = []
