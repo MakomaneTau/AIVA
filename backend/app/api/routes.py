@@ -27,3 +27,21 @@ async def chat(request: ChatRequest):
     )
 
     return result
+
+
+@router.get("/api/conversations")
+async def list_conversations():
+
+    return conversation_service.list_conversations()
+
+
+@router.get("/api/conversations/{session_id}")
+async def get_conversation(session_id: str):
+
+    return conversation_service.get_conversation(session_id)
+
+
+@router.delete("/api/conversations/{session_id}")
+async def delete_conversation(session_id: str):
+
+    return conversation_service.delete_conversation(session_id)

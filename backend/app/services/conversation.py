@@ -115,3 +115,91 @@ class ConversationService:
             "provider": "ollama",
             "model": OLLAMA_MODEL
         }
+
+
+    def list_conversations(self):
+
+        with get_db_connection() as connection:
+
+            rows = connection.execute(
+                """
+                SELECT id, title, created_at, updated_at
+                FROM conversations
+                ORDER BY updated_at DESC
+                """
+            ).fetchall()
+
+        return [
+            dict(row) for row in rows
+        ]
+
+
+    def get_conversation(self, session_id: str):
+
+        with get_db_connection() as connection:
+
+            conversation = connection.execute(
+                """
+                SELECT id, title, created_at, updated_at
+                FROM conversations
+                WHERE id = ?
+                """,
+                (session_id,)
+            ).fetchone()
+
+            if conversation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Conversation not found"
+                )
+
+            messages = connection.execute(
+                """
+                SELECT id, role, content, created_at
+                FROM messages
+                WHERE conversation_id = ?
+                ORDER BY id ASC
+                """,
+                (session_id,)
+            ).fetchall()
+
+        return {
+            "conversation": dict(conversation),
+            "messages": [
+                dict(message) for message in messages
+            ]
+        }
+
+
+    def delete_conversation(self, session_id: str):
+
+        with get_db_connection() as connection:
+
+            conversation = connection.execute(
+                """
+                SELECT id FROM conversations
+                WHERE id = ?
+                """,
+                (session_id,)
+            ).fetchone()
+
+            if conversation is None:
+                raise HTTPException(
+                    status_code=404,
+                    detail="Conversation not found"
+                )
+
+            connection.execute(
+                "DELETE FROM messages WHERE conversation_id = ?",
+                (session_id,)
+            )
+
+            connection.execute(
+                "DELETE FROM conversations WHERE id = ?",
+                (session_id,)
+            )
+
+        return {
+            "message": "Conversation deleted successfully",
+            "session_id": session_id
+        }
