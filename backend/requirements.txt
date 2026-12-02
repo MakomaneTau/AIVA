@@ -1,3 +1,7 @@
 fastapi[standard]
 httpx
 python-dotenv
+fastapi[standard]
+httpx
+python-dotenv
+pytest
