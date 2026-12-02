@@ -55,7 +55,7 @@ class AIVAVoiceAssistant:
             response.raise_for_status()
 
             self.session_id = saved_id
-            print("Previous conversation restored.")
+            print("Resumed your saved conversation.")
 
         except (httpx.RequestError, httpx.HTTPStatusError) as error:
             print(f"Could not restore conversation: {error}")
@@ -123,6 +123,8 @@ class AIVAVoiceAssistant:
         print("================================")
         print("Press ENTER to speak.")
         print("Say 'new conversation' to start fresh.")
+        print("Say 'previous conversation' to hear your prompts from the most recent other chat.")
+        print("Say 'previous conversations' to list your saved chats by title and date.")
         print("Say 'exit' or 'quit' to stop.\n")
 
         try:
