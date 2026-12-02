@@ -5,3 +5,5 @@ fastapi[standard]
 httpx
 python-dotenv
 pytest
+faster-whisper 
+sounddevice
