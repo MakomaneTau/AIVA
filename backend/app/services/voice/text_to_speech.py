@@ -1,4 +1,4 @@
-
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -29,7 +29,17 @@ class TextToSpeechService:
         return output_file
 
     def speak(self, text: str):
-        audio_file = self.generate_speech(text)
+        # Strip Markdown bullets and headings at the start of each line.
+        spoken_text = re.sub(r"(?m)^[ \t]*(?:\*|#{1,6})[ \t]+", "", text)
+
+        # Strip emphasis markers at the edges of words, including an unpaired **.
+        spoken_text = re.sub(
+            r"(?<![\w*])\*{1,2}(?=[^\s*])|(?<=[^\s*])\*{1,2}(?![\w*])",
+            "",
+            spoken_text,
+        )
+
+        audio_file = self.generate_speech(spoken_text)
 
         winsound.PlaySound(
             str(audio_file.resolve()),
