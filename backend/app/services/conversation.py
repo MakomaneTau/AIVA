@@ -9,6 +9,7 @@ from app.database.connection import get_db_connection
 from app.services.ai.ollama import OllamaService
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
+from app.services.memory.memory_commands import MemoryCommandService
 from app.services.memory.memory_service import MemoryService
 
 
@@ -23,6 +24,7 @@ class ConversationService:
     def __init__(self):
         self.ai = OllamaService()
         self.memory = MemoryService()
+        self.memory_commands = MemoryCommandService()
 
     @staticmethod
     def normalize(text):
@@ -132,6 +134,37 @@ class ConversationService:
             return f'I couldn’t find a saved prompt that mentions “{topic}”. Do you remember another word from it?'
         return "\n".join([f'Saved prompts that mention “{topic}”, most recent first.', *matches])
 
+    def _command_reply(self, message: str, session_id: str) -> str | None:
+        # Saved-chat lookups also accept phrases that start with "remember".
+        answer = self.previous_prompts(message, session_id)
+        if answer is not None:
+            return answer
+        return self.memory_commands.handle_command(message)
+
+    def _model_messages(self, message: str, history: list[dict]) -> list[dict]:
+        relevant_memories = self.memory.retrieve_relevant_memories(message, limit=5)
+        memory_context = ""
+
+        if relevant_memories:
+            memory_items = "\n".join(f"- {memory['content']}" for memory in relevant_memories)
+            memory_context = f"""
+
+        RELEVANT LONG-TERM MEMORIES
+
+        The following information was explicitly saved for future
+        conversations. Use it when relevant to the user's request.
+
+        {memory_items}
+
+        Do not force memories into unrelated answers.
+        """
+
+        return [
+            {"role": "system", "content": AIVA_SYSTEM_PROMPT + memory_context},
+            *history,
+            {"role": "user", "content": message},
+        ]
+
     async def chat(self, message: str, session_id: str | None):
 
         now = datetime.now(timezone.utc).isoformat()
@@ -172,47 +205,10 @@ class ConversationService:
                     for row in rows
                 ]
 
-
-        relevant_memories = self.memory.retrieve_relevant_memories(
-            message,
-            limit=5
-        )
-
-        memory_context = ""
-
-        if relevant_memories:
-            memory_items = "\n".join(
-                f"- {memory['content']}"
-                for memory in relevant_memories
-            )
-
-            memory_context = f"""
-
-        RELEVANT LONG-TERM MEMORIES
-
-        The following information was explicitly saved for future
-        conversations. Use it when relevant to the user's request.
-
-        {memory_items}
-
-        Do not force memories into unrelated answers.
-        """
-
-        messages = [
-            {
-                "role": "system",
-                "content": AIVA_SYSTEM_PROMPT + memory_context
-            },
-            *history,
-            {
-                "role": "user",
-                "content": message
-            }
-        ]
-
         try:
-            answer = self.previous_prompts(message, session_id)
+            answer = self._command_reply(message, session_id)
             if answer is None:
+                messages = self._model_messages(message, history)
                 answer = await self.ai.generate_response(messages)
 
         except httpx.TimeoutException:
@@ -226,6 +222,14 @@ class ConversationService:
                 status_code=503,
                 detail="AIVA cannot connect to the local AI service."
             )
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise HTTPException(
+                status_code=503,
+                detail=f"AIVA could not process the request: {error}"
+            ) from error
+
         with get_db_connection() as connection:
 
             if not history:
@@ -415,50 +419,11 @@ class ConversationService:
                 (session_id, "user", message, now)
             )
 
-
-        relevant_memories = self.memory.retrieve_relevant_memories(
-            message,
-            limit=5
-        )
-
-        memory_context = ""
-
-        if relevant_memories:
-            memory_items = "\n".join(
-                f"- {memory['content']}"
-                for memory in relevant_memories
-            )
-
-            memory_context = f"""
-
-        RELEVANT LONG-TERM MEMORIES
-
-        The following information was explicitly saved for future
-        conversations. Use it when relevant to the user's request.
-
-        {memory_items}
-
-        Do not force memories into unrelated answers.
-        """
-
-        messages = [
-            {
-                "role": "system",
-                "content": AIVA_SYSTEM_PROMPT + memory_context
-            },
-            *history,
-            {
-                "role": "user",
-                "content": message
-            }
-        ]
-
-
-        answer_parts = []
-
         try:
-            answer = self.previous_prompts(message, session_id)
+            answer = self._command_reply(message, session_id)
             if answer is None:
+                messages = self._model_messages(message, history)
+                answer_parts = []
                 async for chunk in self.ai.generate_stream(messages):
                     answer_parts.append(chunk)
                     yield {"type": "token", "content": chunk}
