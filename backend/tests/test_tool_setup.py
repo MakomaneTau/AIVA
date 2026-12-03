@@ -1,0 +1,28 @@
+
+from app.services.tools.tool_setup import create_tool_executor
+
+
+def test_builtin_tools_are_registered():
+    executor = create_tool_executor()
+
+    assert executor.registry.has_tool("get_current_datetime")
+    assert executor.registry.has_tool("get_system_info")
+    assert executor.registry.has_tool("get_battery_status")
+
+
+def test_datetime_tool_execution():
+    executor = create_tool_executor()
+
+    result = executor.execute("get_current_datetime", {})
+
+    assert result["success"] is True
+    assert "datetime" in result["result"]
+
+
+def test_system_info_tool_execution():
+    executor = create_tool_executor()
+
+    result = executor.execute("get_system_info", {})
+
+    assert result["success"] is True
+    assert "operating_system" in result["result"]
