@@ -8,3 +8,4 @@ pytest
 faster-whisper 
 sounddevice
 piper-tts
+psutil
