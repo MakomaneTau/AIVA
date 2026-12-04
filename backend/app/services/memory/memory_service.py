@@ -1,10 +1,33 @@
 
+import re
 from datetime import datetime, timezone
+from itertools import islice
 from sqlite3 import Connection
 
 from fastapi import HTTPException
 
 from app.database.connection import get_db_connection
+from app.services.retrieval import search_terms
+
+
+_FOLLOW_UP = re.compile(
+    r"^(?:(?:hey (?:aiva|eva)|please|can you|could you) )*"
+    r"(?:why|how so|and then|what next|what else|go on|carry on|keep going|"
+    r"continue|tell me more|explain further|elaborate)(?: please)?[.!?]*$"
+    r"|\b(?:about|of|on|for|with|from|to|is|does|did|was|will|would|should|can) "
+    r"(?:it|that|this|them|those|these)"
+    r"(?=[.!?]*$| (?:again|now|then|please|do|work|look|mean|cost|fit|take|run)\b)"
+    r"|\b(?:about|of|on|for|with|from|to|is|does|did|was|compare) (?:its|their)\b",
+    re.IGNORECASE,
+)
+
+
+def _recent_topic(context: list[dict]) -> set[str]:
+    user_messages = (item["content"] for item in reversed(context) if item["role"] == "user")
+    for message in islice(user_messages, 4):
+        if not _FOLLOW_UP.search(message.strip()) and (terms := set(search_terms(message))):
+            return terms
+    return set()
 
 
 class MemoryService:
@@ -142,39 +165,41 @@ class MemoryService:
     def retrieve_relevant_memories(
         self,
         query: str,
-        limit: int = 5
-    ):
-        memories = self.get_memories()
-
-        query_words = {
-            word.lower().strip(".,!?;:")
-            for word in query.split()
-            if len(word) > 2
-        }
+        limit: int = 5,
+        *,
+        context: list[dict] | None = None,
+    ) -> list[dict]:
+        """Rank explicit memories for the current topic or a referential follow-up."""
+        query_terms = set(search_terms(query))
+        topic_terms = _recent_topic(context or []) if _FOLLOW_UP.search(query.strip()) else query_terms
+        if limit <= 0 or not topic_terms:
+            return []
 
         scored_memories = []
-
-        for memory in memories:
-            content_words = {
-                word.lower().strip(".,!?;:")
-                for word in memory["content"].split()
-                if len(word) > 2
-            }
-
-            category_words = set(memory["category"].split())
-
-            score = len(
-                query_words & (content_words | category_words)
-            )
-
-            if score > 0:
+        for memory in self.get_memories():
+            content_terms = set(search_terms(memory["content"]))
+            category = memory["category"]
+            category_terms = set(search_terms(category)) if category != "general" else set()
+            content_matches = topic_terms & content_terms
+            matches = topic_terms & (content_terms | category_terms)
+            if matches:
+                score = (
+                    len(matches),
+                    len(content_matches),
+                    len(query_terms & content_terms),
+                    memory["updated_at"],
+                    memory["id"],
+                )
                 scored_memories.append((score, memory))
 
-        scored_memories.sort(
-            key=lambda item: item[0],
-            reverse=True
-        )
-
-        return [
-            memory for score, memory in scored_memories[:limit]
-        ]
+        results = []
+        seen = set()
+        for _, memory in sorted(scored_memories, key=lambda item: item[0], reverse=True):
+            content = " ".join(memory["content"].casefold().split())
+            if content in seen:
+                continue
+            seen.add(content)
+            results.append(memory)
+            if len(results) == limit:
+                break
+        return results
