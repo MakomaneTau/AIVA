@@ -5,3 +5,6 @@ __pycache__/
 .env
 aiva.db
 .pytest_cache/
+/workspace/
+/active_session.json
+/audio/aiva_response.wav
