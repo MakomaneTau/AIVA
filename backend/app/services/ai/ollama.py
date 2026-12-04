@@ -1,4 +1,6 @@
 import json
+from collections.abc import AsyncGenerator
+from contextlib import aclosing
 from typing import Any
 
 import httpx
@@ -70,7 +72,19 @@ class OllamaService:
             tools=tools,
         )
 
-    async def generate_stream(self, messages: list[dict]):
+    async def generate_stream(self, messages: list[dict]) -> AsyncGenerator[str, None]:
+        async with aclosing(self.generate_stream_with_tools(messages, [])) as stream:
+            async for message in stream:
+                content = message.get("content")
+                if isinstance(content, str) and content:
+                    yield content
+
+    async def generate_stream_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+    ) -> AsyncGenerator[dict[str, Any], None]:
+        """Stream Ollama's assistant message fragments, including tool calls."""
 
         url = f"{self.base_url}/api/chat"
 
@@ -79,28 +93,36 @@ class OllamaService:
             "messages": messages,
             "stream": True,
         }
+        if tools:
+            payload["tools"] = tools
 
         async with httpx.AsyncClient(timeout=180.0) as client:
-
-            async with client.stream(
-                "POST",
-                url,
-                json=payload,
-            ) as response:
-
+            async with client.stream("POST", url, json=payload) as response:
                 response.raise_for_status()
 
                 async for line in response.aiter_lines():
-
-                    if not line:
+                    if not line.strip():
                         continue
 
-                    data = json.loads(line)
+                    try:
+                        data = json.loads(line)
+                    except json.JSONDecodeError as error:
+                        raise RuntimeError("Ollama returned an invalid chat stream.") from error
+
+                    if not isinstance(data, dict):
+                        raise RuntimeError("Ollama returned an invalid chat stream.")
 
                     if "error" in data:
                         raise RuntimeError(data["error"])
 
-                    content = data.get("message", {}).get("content", "")
+                    message = data.get("message")
+                    done = data.get("done") is True
+                    if isinstance(message, dict):
+                        yield message
+                    elif message is not None or not done:
+                        raise RuntimeError("Ollama returned an invalid chat stream.")
 
-                    if content:
-                        yield content
+                    if done:
+                        return
+
+        raise RuntimeError("Ollama ended the chat stream before it completed.")

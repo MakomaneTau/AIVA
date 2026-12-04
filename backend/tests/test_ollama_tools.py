@@ -1,3 +1,5 @@
+import json
+from functools import partial
 from unittest.mock import AsyncMock, patch
 
 import httpx
@@ -92,3 +94,66 @@ async def test_generate_response_rejects_invalid_content(mock_post, message):
 
     with pytest.raises(RuntimeError, match="without text content"):
         await service.generate_response([])
+
+
+@pytest.fixture
+def mock_stream(monkeypatch):
+    client = httpx.AsyncClient
+
+    def set_chunks(*chunks):
+        requests = []
+
+        def respond(request):
+            requests.append(json.loads(request.content))
+            return httpx.Response(200, text="\n".join(json.dumps(chunk) for chunk in chunks))
+
+        monkeypatch.setattr(httpx, "AsyncClient", partial(client, transport=httpx.MockTransport(respond)))
+        return requests
+
+    return set_chunks
+
+
+async def test_generate_stream_with_tools_sends_tools_and_preserves_message_fields(mock_stream):
+    tools = [{"type": "function", "function": {"name": "list_directory"}}]
+    messages = [{"role": "user", "content": "List my files"}]
+    thinking = {"role": "assistant", "content": "", "thinking": "Check the directory."}
+    tool_call = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [{"function": {"name": "list_directory", "arguments": {"path": "."}}}],
+    }
+    requests = mock_stream(
+        {"message": thinking, "done": False},
+        {"message": tool_call, "done": False},
+        {"done": True},
+    )
+
+    service = OllamaService()
+    fragments = [fragment async for fragment in service.generate_stream_with_tools(messages, tools)]
+
+    assert fragments == [thinking, tool_call]
+    assert requests == [{"model": service.model, "messages": messages, "tools": tools, "stream": True}]
+
+
+async def test_generate_stream_yields_only_text_without_tools(mock_stream):
+    requests = mock_stream(
+        {"message": {"content": "", "thinking": "Consider it."}, "done": False},
+        {"message": {"content": "First "}, "done": False},
+        {"message": {"content": "second"}, "done": True},
+    )
+
+    assert [token async for token in OllamaService().generate_stream([])] == ["First ", "second"]
+    assert "tools" not in requests[0]
+
+
+@pytest.mark.parametrize(
+    "ending,error",
+    [([], "ended the chat stream before it completed"), ([{"error": "Model failed"}], "Model failed")],
+    ids=["truncated", "upstream-error"],
+)
+async def test_generate_stream_rejects_incomplete_response(mock_stream, ending, error):
+    mock_stream({"message": {"content": "Partial"}, "done": False}, *ending)
+
+    with pytest.raises(RuntimeError, match=error):
+        async for _ in OllamaService().generate_stream_with_tools([], []):
+            pass
