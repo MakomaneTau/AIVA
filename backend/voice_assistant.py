@@ -3,6 +3,7 @@ import json
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import httpx
 
@@ -12,7 +13,6 @@ from app.services.voice.text_to_speech import TextToSpeechService
 
 API_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"{API_URL}/api/chat/stream"
-SESSION_URL = f"{API_URL}/api/conversations"
 
 SESSION_FILE = Path(__file__).parent / "active_session.json"
 
@@ -39,7 +39,7 @@ class AIVAVoiceAssistant:
         self.stt = SpeechToTextService(model_size="base")
         self.tts = TextToSpeechService()
 
-        self.session_id = None
+        self.session_id: str | None = None
 
         self.load_active_session()
 
@@ -48,56 +48,48 @@ class AIVAVoiceAssistant:
     def load_active_session(self):
         """Restore the previously active conversation."""
 
-        if not SESSION_FILE.exists():
-            print("No previous conversation found.")
-            return
-
         try:
             data = json.loads(SESSION_FILE.read_text(encoding="utf-8"))
+            if not isinstance(data, dict):
+                raise ValueError("The active conversation file must contain a JSON object.")
             saved_id = data.get("session_id")
-
-            if not saved_id:
+            if saved_id is None:
                 return
+            if not isinstance(saved_id, str) or not saved_id.strip():
+                raise ValueError("The saved conversation ID must be text.")
 
-            response = httpx.get(
-                f"{SESSION_URL}/{saved_id}",
-                timeout=10.0
-            )
-
-            if response.status_code == 404:
-                print("Previous conversation no longer exists.")
-                return
-
-            response.raise_for_status()
-
+            # The chat endpoint checks this ID before accepting the next prompt.
             self.session_id = saved_id
-            print("Resumed your saved conversation.")
+            print("Loaded your saved conversation for the next message.")
 
-        except (httpx.RequestError, httpx.HTTPStatusError) as error:
-            print(f"Could not restore conversation: {error}")
-
-        except (json.JSONDecodeError, OSError) as error:
+        except FileNotFoundError:
+            print("No previous conversation found.")
+        except (ValueError, OSError) as error:
             print(f"Could not read saved session: {error}")
 
     def save_active_session(self):
         """Persist the active conversation ID."""
 
-        data = {
-            "session_id": self.session_id
-        }
-
-        SESSION_FILE.write_text(
-            json.dumps(data, indent=4),
-            encoding="utf-8"
-        )
+        temporary_path = None
+        try:
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=SESSION_FILE.parent, delete=False
+            ) as temporary_file:
+                temporary_path = Path(temporary_file.name)
+                json.dump({"session_id": self.session_id}, temporary_file)
+            temporary_path.replace(SESSION_FILE)
+        finally:
+            if temporary_path is not None:
+                temporary_path.unlink(missing_ok=True)
 
     def clear_active_session(self):
         """Start a fresh conversation."""
 
         self.session_id = None
-
-        if SESSION_FILE.exists():
-            SESSION_FILE.unlink()
+        try:
+            SESSION_FILE.unlink(missing_ok=True)
+        except OSError as error:
+            print(f"Could not remove the saved conversation ID. {error}")
 
         print("A new conversation has been started.")
 
@@ -106,78 +98,99 @@ class AIVAVoiceAssistant:
         return self.stt.transcribe(audio).strip()
 
     def process_message(self, message):
+        try:
+            try:
+                return self._stream_message(message)
+            except httpx.HTTPStatusError as error:
+                response = error.response
+                if self.session_id is None or response.status_code != 404:
+                    raise
+                try:
+                    session_is_missing = response.json() == {"detail": "Conversation not found"}
+                except ValueError:
+                    session_is_missing = False
+                if not session_is_missing:
+                    raise
+
+                # This 404 is returned before the backend accepts the prompt.
+                print("The saved conversation is no longer available.")
+                self.clear_active_session()
+                return self._stream_message(message)
+        except httpx.RequestError as error:
+            print(f"\nConnection error: {error}")
+        except httpx.HTTPStatusError as error:
+            print(f"Backend error: {error.response.text}")
+        except (ValueError, KeyError, AttributeError) as error:
+            print(f"\nCould not read the chat stream. {error}")
+        return None
+
+    def _stream_message(self, message):
         answer_parts = []
         displaying_text = False
 
-        try:
-            with httpx.stream(
-                "POST",
-                CHAT_URL,
-                json={
-                    "message": message,
-                    "session_id": self.session_id,
-                },
-                timeout=180.0,
-            ) as response:
-                if not response.is_success:
-                    response.read()
-                    response.raise_for_status()
+        with httpx.stream(
+            "POST",
+            CHAT_URL,
+            json={
+                "message": message,
+                "session_id": self.session_id,
+            },
+            timeout=180.0,
+        ) as response:
+            if not response.is_success:
+                response.read()
+                response.raise_for_status()
 
-                for event in chat_events(response):
+            for event in chat_events(response):
+                event_type = event.get("type")
+                if event_type == "session":
                     session_id = event.get("session_id")
-                    if session_id and session_id != self.session_id:
-                        self.session_id = session_id
-                        try:
-                            self.save_active_session()
-                        except OSError as error:
-                            print(f"Could not save the active conversation. {error}")
-
-                    event_type = event.get("type")
-                    if event_type == "token":
-                        content = event["content"]
-                        if not isinstance(content, str):
-                            raise ValueError("A chat token must contain text.")
-                        if not displaying_text:
-                            print("\nAIVA: ", end="", flush=True)
-                            displaying_text = True
-                        print(content, end="", flush=True)
-                        answer_parts.append(content)
+                    if session_id is None:
                         continue
+                    if not isinstance(session_id, str) or not session_id.strip():
+                        raise ValueError("A chat session ID must be text.")
+                    self.session_id = session_id
+                    try:
+                        self.save_active_session()
+                    except OSError as error:
+                        print(f"Could not save the active conversation. {error}")
+                    continue
 
-                    if event_type not in ("tool_request", "tool_status", "tool_result", "error", "done"):
-                        continue
+                if event_type == "token":
+                    content = event["content"]
+                    if not isinstance(content, str):
+                        raise ValueError("A chat token must contain text.")
+                    if not displaying_text:
+                        print("\nAIVA: ", end="", flush=True)
+                        displaying_text = True
+                    print(content, end="", flush=True)
+                    answer_parts.append(content)
+                    continue
 
-                    if displaying_text:
-                        print()
-                        displaying_text = False
+                if event_type not in ("tool_request", "tool_status", "tool_result", "error", "done"):
+                    continue
 
-                    match event_type:
-                        case "tool_request":
-                            print(f"Requested {event['tool_name']}.", flush=True)
-                        case "tool_status" | "tool_result":
-                            status = event["status"].replace("_", " ")
-                            result = event.get("result", {})
-                            detail = result.get("error") or result.get("message")
-                            print(f"{event['tool_name']} [{status}]", flush=True)
-                            if detail:
-                                print(detail, flush=True)
-                        case "error":
-                            print(f"Backend error: {event['message']}")
-                            return None
-                        case "done":
-                            return "".join(answer_parts)
+                if displaying_text:
+                    print()
+                    displaying_text = False
 
-            print("\nThe chat stream ended before the response finished.")
+                match event_type:
+                    case "tool_request":
+                        print(f"Requested {event['tool_name']}.", flush=True)
+                    case "tool_status" | "tool_result":
+                        status = event["status"].replace("_", " ")
+                        result = event.get("result", {})
+                        detail = result.get("error") or result.get("message")
+                        print(f"{event['tool_name']} [{status}]", flush=True)
+                        if detail:
+                            print(detail, flush=True)
+                    case "error":
+                        print(f"Backend error: {event['message']}")
+                        return None
+                    case "done":
+                        return "".join(answer_parts)
 
-        except httpx.RequestError as error:
-            print(f"\nConnection error: {error}")
-
-        except httpx.HTTPStatusError as error:
-            print(f"Backend error: {error.response.text}")
-
-        except (ValueError, KeyError, AttributeError) as error:
-            print(f"\nCould not read the chat stream. {error}")
-
+        print("\nThe chat stream ended before the response finished.")
         return None
 
     def speak(self, text: str):
@@ -194,6 +207,7 @@ class AIVAVoiceAssistant:
         print("Say 'new conversation' to start fresh.")
         print("Say 'previous conversation' to hear your prompts from the most recent other chat.")
         print("Say 'previous conversations' to list your saved chats by title and date.")
+        print("Say 'resume the previous conversation' or 'resume the chat called [title]'.")
         print("Say 'exit' or 'quit' to stop.\n")
 
         try:
@@ -211,16 +225,13 @@ class AIVAVoiceAssistant:
 
                 print(f"\nYou: {user_message}")
 
-                command = user_message.lower().strip()
+                command = " ".join(user_message.casefold().strip().rstrip(".!?").split())
 
-                if command in ["exit", "quit", "stop"]:
+                if command in ("exit", "quit", "stop"):
                     self.speak("Goodbye! Talk to you later.")
                     break
 
-                if command in [
-                    "new conversation",
-                    "start a new conversation"
-                ]:
+                if command in ("new conversation", "start a new conversation"):
                     self.clear_active_session()
                     self.speak("Of course. Let's start a new conversation.")
                     continue
