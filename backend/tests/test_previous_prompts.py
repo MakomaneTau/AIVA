@@ -6,6 +6,7 @@ from fastapi.testclient import TestClient
 from app.api import routes
 from app.database import connection
 from app.main import app
+from app.services.conversation_history import ConversationHistory
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -13,7 +14,10 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
     monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "history.db"))
 
     async def ordinary_reply(messages, tools):
-        return {"role": "assistant", "content": "Ordinary reply"}
+        body = "Ordinary reply"
+        if messages[-1]["content"] == "What did we schedule?":
+            body = "Status update. " * 100 + "The observatory maintenance window starts at dawn."
+        return {"role": "assistant", "content": body}
 
     async def ordinary_stream(messages, tools):
         yield {"role": "assistant", "content": "Ordinary reply"}
@@ -57,7 +61,70 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
         assert "First saved prompt" in topic_answer
         assert "Explain quantum computing in plain language" in topic_answer
         assert "Remember a conversation" not in ask("Find our chat about quantum computing.")
+        chat("What did we schedule?", older)
+        assistant_match = ask("Find our previous chat about the maintenance window.")
+        assert "What did we schedule?" in assistant_match
+        assert "The observatory maintenance window starts at dawn." in assistant_match
         song_request = "Um, do you remember that song that I asked you to solve, what was it?"
         for _ in range(2):
             assert "couldn’t find a saved prompt" in ask(song_request)
         assert ask("Explain the previous conversation feature") == "Ordinary reply"
+
+
+def test_history_retrieval_pairs_streamed_turns_and_skips_command_echoes(tmp_path, monkeypatch):
+    monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "history.db"))
+    connection.initialize_database()
+    now = "2026-01-01T00:00:00+00:00"
+    with connection.get_db_connection() as db:
+        db.execute("INSERT INTO conversations VALUES (?, ?, ?, ?)", ("saved", "Survey planning", now, now))
+        first = connection.insert_messages(db, "saved", [{"role": "user", "content": "Set up the beacon survey"}], now)
+        second = connection.insert_messages(db, "saved", [{"role": "user", "content": "Should we pack lunch?"}], now)
+        connection.insert_messages(db, "saved", [
+            {"role": "assistant", "content": "The beacon survey uses the north ridge.", "tool_calls": [{}]},
+            {"role": "assistant", "content": "A draft route goes through the northern gate.", "interrupted": True},
+            {"role": "assistant", "content": "Meet on the south ridge."},
+        ], now, turn_id=first)
+        connection.insert_messages(db, "saved", [
+            {"role": "assistant", "content": "Bring a sandwich."},
+        ], now, turn_id=second)
+        connection.insert_messages(db, "saved", [
+            {"role": "user", "content": "Remember that beacon survey registrations are confidential."},
+            {"role": "assistant", "content": "Saved: beacon survey registrations are confidential."},
+        ], now)
+        connection.insert_messages(db, "saved", [
+            {"role": "user", "content": "Summarize the field notes."},
+            {"role": "assistant", "content": "Résumé comments. " * 400 + "The wildlife collar needs replacement."},
+        ], now)
+
+    history = ConversationHistory()
+    result = history.retrieve_relevant_turns("What did we decide for the beacon survey?", "active")
+    assert [(item["user"], item["assistant"]) for item in result] == [
+        ("Set up the beacon survey", "Meet on the south ridge."),
+    ]
+    assert history.retrieve_relevant_turns("beacon survey", "saved") == []
+    assert history.retrieve_relevant_turns("beacon survey", "saved", before_message_id=second) == result
+    assert history.retrieve_relevant_turns("northern gate", "active") == []
+    assert history.retrieve_relevant_turns("survey registrations", "active") == []
+    excerpt = history.retrieve_relevant_turns("What about the wildlife collar?", "active")[0]["assistant"]
+    assert "The wildlife collar needs replacement." in excerpt
+    assert len(excerpt.encode("utf-8")) <= 450
+
+
+def test_continuation_handles_latest_previous_and_title_only_topic(tmp_path, monkeypatch):
+    monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "history.db"))
+    connection.initialize_database()
+    with connection.get_db_connection() as db:
+        for session, title, date in (
+            ("old", "Observatory planning", "2026-01-01"),
+            ("new", "Grocery list", "2026-02-01"),
+        ):
+            db.execute("INSERT INTO conversations VALUES (?, ?, ?, ?)", (session, title, date, date))
+            connection.insert_messages(db, session, [{"role": "user", "content": "We have plans."}], date)
+
+    history = ConversationHistory()
+    assert history.resolve_continuation("Can you resume the last conversation?", "new")[0] == "new"
+    assert history.resolve_continuation("Continue our previous chat.", "new")[0] == "old"
+    assert history.resolve_continuation("Resume the chat about the observatory.", "new")[0] == "old"
+    assert history.resolve_continuation("Resume the chat called Missing title.", "new")[0] is None
+    assert history.resolve_continuation("Continue writing the schedule.", "new") is None
+    assert history.retrieve_relevant_turns("Please continue", "new") == []

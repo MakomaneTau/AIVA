@@ -119,14 +119,22 @@ def get_messages(
     session_id: str,
     *,
     include_details: bool = False,
+    include_ids: bool = False,
+    recent_turns: int | None = None,
 ) -> list[dict]:
     rows = connection.execute(
         """
         SELECT id, role, content, created_at, metadata FROM messages
-        WHERE conversation_id = ?
+        WHERE conversation_id = :session_id
+          AND COALESCE(turn_id, id) >= CASE WHEN :recent_turns IS NULL THEN 0 ELSE COALESCE((
+            SELECT MIN(id) FROM (
+                SELECT id FROM messages WHERE conversation_id = :session_id AND role = 'user'
+                ORDER BY id DESC LIMIT :recent_turns
+            )
+          ), 0) END
         ORDER BY COALESCE(turn_id, id), id
         """,
-        (session_id,),
+        {"session_id": session_id, "recent_turns": recent_turns},
     )
 
     messages = []
@@ -140,5 +148,7 @@ def get_messages(
             message.update(id=row["id"], created_at=row["created_at"])
         else:
             message.update({key: metadata[key] for key in MODEL_MESSAGE_FIELDS if key in metadata})
+            if include_ids:
+                message["id"] = row["id"]
         messages.append(message)
     return messages

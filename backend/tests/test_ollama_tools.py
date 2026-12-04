@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
+from app.core.config import CHAT_CONTEXT_TOKENS, CHAT_REPLY_TOKENS
 from app.services.ai.ollama import OllamaService
 
 
@@ -73,6 +74,7 @@ async def test_generate_response_with_tools_sends_tool_definitions(mock_post):
 
     assert payload["tools"] == tools
     assert payload["stream"] is False
+    assert payload["options"] == {"num_ctx": CHAT_CONTEXT_TOKENS, "num_predict": CHAT_REPLY_TOKENS}
 
 
 async def test_generate_response_with_tools_handles_missing_message(mock_post):
@@ -132,7 +134,10 @@ async def test_generate_stream_with_tools_sends_tools_and_preserves_message_fiel
     fragments = [fragment async for fragment in service.generate_stream_with_tools(messages, tools)]
 
     assert fragments == [thinking, tool_call]
-    assert requests == [{"model": service.model, "messages": messages, "tools": tools, "stream": True}]
+    assert requests == [{
+        "model": service.model, "messages": messages, "tools": tools, "stream": True,
+        "options": {"num_ctx": CHAT_CONTEXT_TOKENS, "num_predict": CHAT_REPLY_TOKENS},
+    }]
 
 
 async def test_generate_stream_yields_only_text_without_tools(mock_stream):

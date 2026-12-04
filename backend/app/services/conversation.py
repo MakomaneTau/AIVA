@@ -1,5 +1,4 @@
 import json
-import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -7,14 +6,25 @@ import anyio
 import httpx
 from fastapi import HTTPException
 
-from app.database.connection import get_db_connection, get_messages, insert_messages
-from app.services.ai.ollama import OllamaService
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
+from app.database.connection import get_db_connection, get_messages, insert_messages
+from app.services.ai.context_window import (
+    CONTEXT_LIMIT_REPLY,
+    RECENT_TURNS,
+    fit_model_request,
+    input_budget,
+    message_cost,
+    model_message,
+    reference_context,
+    select_recent_history,
+)
+from app.services.ai.ollama import OllamaService
+from app.services.ai.tool_schema import convert_registry_to_ollama_tools
+from app.services.conversation_history import ConversationHistory
 from app.services.memory.memory_commands import MemoryCommandService
 from app.services.memory.memory_service import MemoryService
 from app.services.tools.tool_setup import create_tool_executor
-from app.services.ai.tool_schema import convert_registry_to_ollama_tools
 
 
 TOOL_ITERATION_LIMIT = (
@@ -25,14 +35,9 @@ TOOL_ITERATION_LIMIT = (
 
 class ConversationService:
 
-    topic_request = re.compile(
-        r"(?:(?:do you )?remember|(?:can you )?(?:find|search for|look up)) "
-        r"(?:(?:a|the|our|that|my) )?(?:conversation|chat|thread) (?:about|on) (?P<topic>.+)"
-        r"|(?:do you )?remember (?:that|the) (?P<item>.+?) (?:that )?i asked you to .+"
-    )
-
     def __init__(self):
         self.ai = OllamaService()
+        self.history = ConversationHistory()
         self.memory = MemoryService()
         self.memory_commands = MemoryCommandService()
 
@@ -43,144 +48,43 @@ class ConversationService:
 
         self.max_tool_iterations = 5
 
-    @staticmethod
-    def normalize(text):
-        return re.sub(r"[^\w']+", " ", text.casefold().replace("’", "'")).strip()
-
-    def normalize_request(self, text):
-        return re.sub(r"^(?:hey (?:aiva|eva) |please |um |uh |can you |could you )+", "", self.normalize(text))
-
-    def previous_prompts(self, message: str, session_id: str) -> str | None:
-        request = self.normalize_request(message)
-        topic_match = self.topic_request.fullmatch(request)
-        if topic_match:
-            topic = topic_match["topic"] or topic_match["item"]
-            return self.find_saved_prompts(topic)
-        list_request = (
-            r"(?:and )?(?:(?:give|gave|show|get|read|list)(?: me)? )?"
-            r"(?:a list of )?(?:(?:all|the|my|our) )*"
-            r"(?:(?:previous|past|earlier|saved|prior|older) )?(?:conversations|chats|threads)"
-            r"(?: (?:we|you|i)(?:'ve| have)? had)?(?: please)?"
-        )
-        selection = re.fullmatch(r"read (?:the )?(?:chat|conversation) (?:called|titled) (.+)", request)
-        if selection or re.fullmatch(list_request, request):
-            chats = [chat for chat in self.list_conversations() if chat["id"] != session_id]
-            if not chats:
-                return "There are no other saved conversations yet."
-            if selection:
-                for chat in chats:
-                    if self.normalize(chat["title"] or "Untitled") == selection[1]:
-                        messages = self.get_conversation(chat["id"])["messages"]
-                        prompts = [item for item in messages if item["role"] == "user"]
-                        return self.format_prompts(f'Your prompts from “{chat["title"] or "Untitled"}”', prompts)
-                return "I couldn't find a saved chat with that title. Say ‘previous conversations’ to hear the list."
-            lines = ["Your previous conversations, most recent first."]
-            for chat in chats:
-                lines.append(f'{chat["updated_at"][:10]} — {chat["title"] or "Untitled"}')
-            lines.append("Say ‘read the chat called’ followed by its title. For repeated titles, I’ll read the most recent.")
-            return "\n".join(lines)
-        previous = r"(?:previous|last|prior|earlier)"
-        thread = rf"{previous} (?:conversation|chat|thread)"
-        lookup = (
-            rf"(?:(?:show|list|read|get|retrieve|recall)(?: me)? )?"
-            rf"(?:(?:my|the|our) )?(?:{thread}|{previous} prompts|"
-            rf"(?:prompts|messages)(?: i (?:sent|made))? (?:from|in) (?:my |the |our )?{thread})"
-        )
-        spoken_lookup = (
-            rf"(?:what did i (?:ask|say) (?:in|during) (?:my |the |our )?{thread}|"
-            rf"(?:get|show|list)(?: me)? (?:the |my )?(?:chats|messages|prompts) from "
-            rf"(?:the |my )?(?:other )?{previous} (?:messages|chats|conversations)|"
-            rf"i want (?:something )?(?:uh )?(?:my )?{previous} prompts(?: (?:that )?i (?:made|sent))?)"
-        )
-        if not re.fullmatch(lookup, request) and not re.fullmatch(spoken_lookup, request):
-            return None
-
-        with get_db_connection() as connection:
-            conversation = connection.execute(
-                """
-                SELECT id, title FROM conversations
-                WHERE id <> ? AND EXISTS (
-                    SELECT 1 FROM messages
-                    WHERE conversation_id = conversations.id AND role = 'user'
-                )
-                ORDER BY updated_at DESC, id DESC LIMIT 1
-                """,
-                (session_id,)
-            ).fetchone()
-            if conversation is None:
-                return "There are no other saved conversations with prompts yet."
-            prompts = connection.execute(
-                """
-                SELECT content FROM messages
-                WHERE conversation_id = ? AND role = 'user' ORDER BY id
-                """,
-                (conversation["id"],)
-            ).fetchall()
-        return self.format_prompts(f'Your prompts from the most recent other conversation, “{conversation["title"]}”', prompts)
-
-    @staticmethod
-    def format_prompts(heading, prompts):
-        lines = [heading]
-        lines.extend(f"{number}. {row['content']}" for number, row in enumerate(prompts, 1))
-        return "\n".join(lines)
-
-    def find_saved_prompts(self, topic):
-        topic_pattern = re.compile(rf"(?<!\w){re.escape(topic)}(?!\w)")
-        with get_db_connection() as connection:
-            candidates = connection.execute(
-                """
-                SELECT conversations.title, messages.content, messages.created_at
-                FROM messages
-                JOIN conversations ON conversations.id = messages.conversation_id
-                WHERE messages.role = 'user'
-                ORDER BY messages.id DESC
-                """
-            ).fetchall()
-
-        matches = []
-        seen = set()
-        for row in candidates:
-            prompt = self.normalize_request(row["content"])
-            if prompt in seen or self.topic_request.fullmatch(prompt) or not topic_pattern.search(prompt):
-                continue
-            seen.add(prompt)
-            matches.append(f'{row["title"] or "Untitled"}, {row["created_at"][:10]} — “{row["content"]}”')
-            if len(matches) == 5:
-                break
-        if not matches:
-            return f'I couldn’t find a saved prompt that mentions “{topic}”. Do you remember another word from it?'
-        return "\n".join([f'Saved prompts that mention “{topic}”, most recent first.', *matches])
-
     def _command_reply(self, message: str, session_id: str) -> str | None:
         # Saved-chat lookups also accept phrases that start with "remember".
-        answer = self.previous_prompts(message, session_id)
+        answer = self.history.previous_prompts(message, session_id)
         if answer is not None:
             return answer
         return self.memory_commands.handle_command(message)
 
-    def _model_messages(self, message: str, history: list[dict]) -> list[dict]:
-        relevant_memories = self.memory.retrieve_relevant_memories(message, limit=5)
-        memory_context = ""
+    def _model_messages(self, message: str, session_id: str, history: list[dict]) -> list[dict]:
+        system = {"role": "system", "content": AIVA_SYSTEM_PROMPT}
+        current = {"role": "user", "content": message}
+        available = input_budget(self.ollama_tools) - message_cost(system) - message_cost(current)
+        reference_budget = min(1200, max(0, available // 4))
+        recent = select_recent_history(history, available - reference_budget)
+        if reference_budget >= 100:
+            memories = self.memory.retrieve_relevant_memories(message, context=history)
+            cutoff = recent[0]["id"] if recent else None
+            if cutoff is None and history:
+                cutoff = history[-1]["id"] + 1
+            turns = self.history.retrieve_relevant_turns(message, session_id, before_message_id=cutoff)
+            references = reference_context(memories, turns, session_id, reference_budget)
+            if references:
+                system["content"] += references
+            else:
+                recent = select_recent_history(history, available)
 
-        if relevant_memories:
-            memory_items = "\n".join(f"- {memory['content']}" for memory in relevant_memories)
-            memory_context = f"""
+        return [system, *(model_message(item) for item in recent), current]
 
-        RELEVANT LONG-TERM MEMORIES
+    def _continuation_reply(self, message: str, session_id: str | None) -> tuple[str | None, str] | None:
+        continuation = self.history.resolve_continuation(message, session_id)
+        if continuation is None:
+            return None
+        target, response = continuation
+        return target or session_id, response
 
-        The following information was explicitly saved for future
-        conversations. Use it when relevant to the user's request.
-
-        {memory_items}
-
-        Do not force memories into unrelated answers.
-        """
-
-        return [
-            {"role": "system", "content": AIVA_SYSTEM_PROMPT + memory_context},
-            *history,
-            {"role": "user", "content": message},
-        ]
+    @staticmethod
+    def _chat_result(session_id: str | None, answer: str) -> dict:
+        return {"session_id": session_id, "response": answer, "provider": "ollama", "model": OLLAMA_MODEL}
 
     def _confirmation_required(self, tool_names):
         for tool_name in tool_names:
@@ -228,9 +132,11 @@ class ConversationService:
         """
 
         for _ in range(self.max_tool_iterations):
-
+            request_messages = fit_model_request(messages, self.ollama_tools)
+            if request_messages is None:
+                return CONTEXT_LIMIT_REPLY
             assistant_message = await self.ai.generate_response_with_tools(
-                messages=messages,
+                messages=request_messages,
                 tools=self.ollama_tools,
             )
 
@@ -277,8 +183,8 @@ class ConversationService:
 
 
     async def chat(self, message: str, session_id: str | None):
-
-        now = datetime.now(timezone.utc).isoformat()
+        if continuation := self._continuation_reply(message, session_id):
+            return self._chat_result(*continuation)
         new_conversation = session_id is None
 
         if new_conversation:
@@ -299,13 +205,13 @@ class ConversationService:
                         detail="Conversation not found"
                     )
 
-                history = get_messages(connection, session_id)
+                history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
 
         try:
             answer = self._command_reply(message, session_id)
 
             if answer is None:
-                messages = self._model_messages(message, history)
+                messages = self._model_messages(message, session_id, history)
                 answer = await self._generate_with_tools(messages)
 
         except httpx.TimeoutException:
@@ -328,6 +234,7 @@ class ConversationService:
             ) from error
 
         with get_db_connection() as connection:
+            now = datetime.now(timezone.utc).isoformat()
 
             if new_conversation:
                 connection.execute(
@@ -348,7 +255,7 @@ class ConversationService:
                 updated = connection.execute(
                     """
                     UPDATE conversations
-                    SET updated_at = ?
+                    SET updated_at = MAX(updated_at, ?)
                     WHERE id = ?
                     """,
                     (now, session_id)
@@ -361,31 +268,11 @@ class ConversationService:
                 {"role": "assistant", "content": answer},
             ], now)
 
-        return {
-            "session_id": session_id,
-            "response": answer,
-            "provider": "ollama",
-            "model": OLLAMA_MODEL
-        }
+        return self._chat_result(session_id, answer)
 
 
-    
     def list_conversations(self):
-
-        with get_db_connection() as connection:
-
-            rows = connection.execute(
-                """
-                SELECT id, title, created_at, updated_at
-                FROM conversations
-                ORDER BY updated_at DESC, id DESC
-                """
-            ).fetchall()
-
-        return [
-            dict(row) for row in rows
-        ]
-
+        return self.history.list_conversations()
 
     def get_conversation(self, session_id: str):
 
@@ -462,12 +349,12 @@ class ConversationService:
                 )
             else:
                 updated = connection.execute(
-                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    "UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?",
                     (now, session_id),
                 )
                 if not updated.rowcount:
                     raise HTTPException(status_code=404, detail="Conversation not found")
-                history = get_messages(connection, session_id)
+                history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
 
             turn_id = insert_messages(
                 connection, session_id, [{"role": "user", "content": message}], now,
@@ -479,7 +366,7 @@ class ConversationService:
         now = datetime.now(timezone.utc).isoformat()
         with get_db_connection() as connection:
             updated = connection.execute(
-                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                "UPDATE conversations SET updated_at = MAX(updated_at, ?) WHERE id = ?",
                 (now, session_id),
             )
             if updated.rowcount:
@@ -559,6 +446,13 @@ class ConversationService:
             self._save_stream_messages(session_id, turn_id, history)
 
     async def stream_chat(self, message: str, session_id: str | None):
+        if continuation := self._continuation_reply(message, session_id):
+            session_id, answer = continuation
+            yield {"type": "session", "session_id": session_id}
+            yield {"type": "token", "content": answer, "session_id": session_id}
+            yield {"type": "done", "session_id": session_id}
+            return
+
         session_id, turn_id, history = self._start_stream_turn(message, session_id)
         yield {"type": "session", "session_id": session_id}
         await anyio.lowlevel.checkpoint()
@@ -569,11 +463,15 @@ class ConversationService:
             try:
                 answer = self._command_reply(message, session_id)
                 if answer is None:
-                    messages = self._model_messages(message, history)
+                    messages = self._model_messages(message, session_id, history)
                     for _ in range(self.max_tool_iterations):
+                        request_messages = fit_model_request(messages, self.ollama_tools)
+                        if request_messages is None:
+                            answer = CONTEXT_LIMIT_REPLY
+                            break
                         thinking = []
                         tool_calls = []
-                        chunks = self.ai.generate_stream_with_tools(messages, self.ollama_tools)
+                        chunks = self.ai.generate_stream_with_tools(request_messages, self.ollama_tools)
                         try:
                             async for chunk in chunks:
                                 tool_calls.extend(chunk.get("tool_calls") or [])

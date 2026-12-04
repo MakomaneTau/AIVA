@@ -5,7 +5,7 @@ from typing import Any
 
 import httpx
 
-from app.core.config import OLLAMA_URL, OLLAMA_MODEL
+from app.core.config import CHAT_CONTEXT_TOKENS, CHAT_REPLY_TOKENS, OLLAMA_URL, OLLAMA_MODEL
 
 
 class OllamaService:
@@ -26,6 +26,7 @@ class OllamaService:
             "model": self.model,
             "messages": messages,
             "stream": False,
+            "options": {"num_ctx": CHAT_CONTEXT_TOKENS, "num_predict": CHAT_REPLY_TOKENS},
         }
 
         if tools:
@@ -92,6 +93,7 @@ class OllamaService:
             "model": self.model,
             "messages": messages,
             "stream": True,
+            "options": {"num_ctx": CHAT_CONTEXT_TOKENS, "num_predict": CHAT_REPLY_TOKENS},
         }
         if tools:
             payload["tools"] = tools
