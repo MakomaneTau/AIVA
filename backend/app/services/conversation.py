@@ -2,6 +2,7 @@ import httpx
 import re
 from datetime import datetime, timezone
 from uuid import uuid4
+import json
 
 from fastapi import HTTPException
 
@@ -11,6 +12,8 @@ from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
 from app.services.memory.memory_commands import MemoryCommandService
 from app.services.memory.memory_service import MemoryService
+from app.services.tools.tool_setup import create_tool_executor
+from app.services.ai.tool_schema import convert_registry_to_ollama_tools
 
 
 class ConversationService:
@@ -25,6 +28,13 @@ class ConversationService:
         self.ai = OllamaService()
         self.memory = MemoryService()
         self.memory_commands = MemoryCommandService()
+
+        self.tool_executor = create_tool_executor()
+        self.ollama_tools = convert_registry_to_ollama_tools(
+            self.tool_executor.registry
+        )
+
+        self.max_tool_iterations = 5
 
     @staticmethod
     def normalize(text):
@@ -165,6 +175,91 @@ class ConversationService:
             {"role": "user", "content": message},
         ]
 
+    
+    async def _generate_with_tools(
+        self,
+        messages: list[dict],
+    ) -> str:
+        """
+        Generate a response while allowing the model to call registered tools.
+
+        Tool calls are executed by the backend, never directly by the model.
+        """
+
+        for iteration in range(self.max_tool_iterations):
+
+            assistant_message = await self.ai.generate_response_with_tools(
+                messages=messages,
+                tools=self.ollama_tools,
+            )
+
+            tool_calls = assistant_message.get("tool_calls") or []
+
+            # The model has returned an ordinary text response.
+            if not tool_calls:
+                return assistant_message.get("content", "")
+
+            # Check whether any requested tool requires confirmation.
+            # Do this before executing any tool in the batch.
+            for tool_call in tool_calls:
+                function = tool_call.get("function", {})
+                tool_name = function.get("name")
+
+                tool = self.tool_executor.registry.get(tool_name)
+
+                if tool and tool.requires_confirmation:
+                    return (
+                        f"I need your confirmation before running "
+                        f"'{tool_name}'. No tools in this request were "
+                        f"executed. The confirmation interface is not "
+                        f"available yet."
+                    )
+
+            # Preserve the assistant's original tool-call message.
+            messages.append(assistant_message)
+
+            # Execute each requested tool.
+            for tool_call in tool_calls:
+
+                function = tool_call.get("function", {})
+                tool_name = function.get("name")
+                arguments = function.get("arguments", {})
+
+                # Ollama normally returns arguments as an object.
+                # Handle JSON strings defensively as well.
+                if isinstance(arguments, str):
+                    try:
+                        arguments = json.loads(arguments)
+                    except json.JSONDecodeError:
+                        arguments = None
+
+                if not isinstance(arguments, dict):
+                    result = {
+                        "success": False,
+                        "tool": tool_name,
+                        "error": "Tool arguments must be a valid JSON object.",
+                    }
+                else:
+                    result = self.tool_executor.execute(
+                        tool_name=tool_name,
+                        arguments=arguments,
+                    )
+
+                # Return the tool result to Ollama.
+                messages.append({
+                    "role": "tool",
+                    "content": json.dumps(
+                        result,
+                        ensure_ascii=False,
+                    ),
+                })
+
+        return (
+            "I reached the maximum number of tool-calling steps "
+            "for this request. Please try a simpler request."
+        )
+
+
     async def chat(self, message: str, session_id: str | None):
 
         now = datetime.now(timezone.utc).isoformat()
@@ -207,9 +302,10 @@ class ConversationService:
 
         try:
             answer = self._command_reply(message, session_id)
+
             if answer is None:
                 messages = self._model_messages(message, history)
-                answer = await self.ai.generate_response(messages)
+                answer = await self._generate_with_tools(messages)
 
         except httpx.TimeoutException:
             raise HTTPException(

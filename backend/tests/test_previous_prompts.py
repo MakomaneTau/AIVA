@@ -12,10 +12,14 @@ from app.main import app
 def test_previous_prompts(tmp_path, monkeypatch, stream):
     monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "history.db"))
 
-    async def ordinary_reply(messages):
-        return "Ordinary reply"
+    async def ordinary_reply(messages, tools):
+        return {"role": "assistant", "content": "Ordinary reply"}
 
-    monkeypatch.setattr(routes.conversation_service.ai, "generate_response", ordinary_reply)
+    async def ordinary_stream(messages):
+        yield "Ordinary reply"
+
+    monkeypatch.setattr(routes.conversation_service.ai, "generate_response_with_tools", ordinary_reply)
+    monkeypatch.setattr(routes.conversation_service.ai, "generate_stream", ordinary_stream)
     with TestClient(app) as client:
         def chat(message, session=None):
             result = client.post("/api/chat", json={"message": message, "session_id": session})
@@ -54,4 +58,4 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
         song_request = "Um, do you remember that song that I asked you to solve, what was it?"
         for _ in range(2):
             assert "couldn’t find a saved prompt" in ask(song_request)
-        assert chat("Explain the previous conversation feature", active)["response"] == "Ordinary reply"
+        assert ask("Explain the previous conversation feature") == "Ordinary reply"

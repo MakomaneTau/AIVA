@@ -13,14 +13,15 @@ def test_explicit_memory_commands(tmp_path, monkeypatch, stream):
     monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "memory.db"))
     model_calls = []
 
-    async def generate_response(messages):
+    async def generate_response_with_tools(messages, tools):
         model_calls.append(messages)
-        return "Ordinary reply"
+        return {"role": "assistant", "content": "Ordinary reply"}
 
     async def generate_stream(messages):
-        yield await generate_response(messages)
+        model_calls.append(messages)
+        yield "Ordinary reply"
 
-    monkeypatch.setattr(routes.conversation_service.ai, "generate_response", generate_response)
+    monkeypatch.setattr(routes.conversation_service.ai, "generate_response_with_tools", generate_response_with_tools)
     monkeypatch.setattr(routes.conversation_service.ai, "generate_stream", generate_stream)
 
     with TestClient(app) as client:
