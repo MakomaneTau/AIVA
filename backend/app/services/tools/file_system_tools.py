@@ -1,0 +1,262 @@
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+from app.services.tools.base import BaseTool
+
+
+WORKSPACE = Path(__file__).resolve().parents[4] / "workspace"
+
+MAX_FILE_SIZE = 1_000_000  # 1 MB
+
+ALLOWED_TEXT_EXTENSIONS = {
+    ".txt", ".md", ".py", ".js", ".ts",
+    ".tsx", ".jsx", ".json", ".html",
+    ".css", ".sql", ".yaml", ".yml",
+    ".toml", ".ini", ".csv", ".log",
+}
+
+
+def resolve_workspace_path(relative_path: str) -> Path:
+    """
+    Resolve a user-supplied path while preventing access outside
+    the configured workspace.
+    """
+
+    if not isinstance(relative_path, str):
+        raise ValueError("Path must be a string.")
+
+    relative_path = relative_path.strip() or "."
+
+    supplied_path = Path(relative_path)
+
+    if supplied_path.is_absolute():
+        raise ValueError("Absolute paths are not allowed.")
+
+    if ".." in supplied_path.parts:
+        raise ValueError("Parent directory traversal is not allowed.")
+
+    root = WORKSPACE.resolve()
+    candidate = root
+
+    # Reject symbolic links in every existing path component.
+    for part in supplied_path.parts:
+        if part in ("", "."):
+            continue
+
+        candidate = candidate / part
+
+        if candidate.is_symlink():
+            raise ValueError("Symbolic links are not allowed.")
+
+    target = candidate.resolve()
+
+    if not target.is_relative_to(root):
+        raise ValueError("Access outside the workspace is not allowed.")
+
+    return target
+
+
+class ListDirectoryTool(BaseTool):
+    name = "list_directory"
+    description = "Lists files and folders inside the AIVA workspace."
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+        },
+        "required": [],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        path = resolve_workspace_path(arguments.get("path", "."))
+
+        if not path.exists() or not path.is_dir():
+            raise ValueError("Directory does not exist.")
+
+        entries = []
+
+        for item in sorted(path.iterdir(), key=lambda p: p.name.lower()):
+            if item.is_symlink():
+                continue
+
+            entries.append({
+                "name": item.name,
+                "type": "directory" if item.is_dir() else "file",
+                "size_bytes": item.stat().st_size if item.is_file() else None,
+            })
+
+        return {
+            "path": str(path.relative_to(WORKSPACE.resolve())),
+            "entries": entries,
+        }
+
+
+class SearchFilesTool(BaseTool):
+    name = "search_files"
+    description = "Searches for files by name inside the AIVA workspace."
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "query": {"type": "string"},
+        },
+        "required": ["query"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        query = arguments.get("query")
+
+        if not isinstance(query, str) or not query.strip():
+            raise ValueError("A search query is required.")
+
+        query = query.strip().lower()
+        root = resolve_workspace_path(".")
+
+        results = []
+
+        for current, directories, files in os.walk(
+            root, followlinks=False
+        ):
+            # Do not traverse symbolic-link directories.
+            directories[:] = [
+                name for name in directories
+                if not (Path(current) / name).is_symlink()
+            ]
+
+            for filename in files:
+                file_path = Path(current) / filename
+
+                if file_path.is_symlink():
+                    continue
+
+                if query in filename.lower():
+                    results.append(
+                        str(file_path.relative_to(root))
+                    )
+
+        return {
+            "query": query,
+            "results": results[:100],
+            "total_found": len(results),
+        }
+
+
+class ReadTextFileTool(BaseTool):
+    name = "read_text_file"
+    description = (
+        "Reads a supported text file inside the AIVA workspace. "
+        "Maximum file size is 1 MB."
+    )
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+        },
+        "required": ["path"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        path = resolve_workspace_path(arguments.get("path"))
+
+        if not path.is_file():
+            raise ValueError("File does not exist.")
+
+        if path.is_symlink():
+            raise ValueError("Symbolic links are not allowed.")
+
+        if path.suffix.lower() not in ALLOWED_TEXT_EXTENSIONS:
+            raise ValueError("This file type is not supported.")
+
+        if path.stat().st_size > MAX_FILE_SIZE:
+            raise ValueError("File exceeds the 1 MB size limit.")
+
+        try:
+            content = path.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            raise ValueError("File is not valid UTF-8 text.")
+
+        return {
+            "path": str(path.relative_to(WORKSPACE.resolve())),
+            "content": content,
+            "size_bytes": path.stat().st_size,
+        }
+
+
+class CreateFolderTool(BaseTool):
+    name = "create_folder"
+    description = "Creates a new folder inside the AIVA workspace."
+
+    requires_confirmation = True
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+        },
+        "required": ["path"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        path = resolve_workspace_path(arguments.get("path"))
+
+        if path.exists():
+            raise ValueError("The folder or path already exists.")
+
+        path.mkdir(parents=True, exist_ok=False)
+
+        return {
+            "status": "created",
+            "path": str(path.relative_to(WORKSPACE.resolve())),
+        }
+
+
+class MoveFileTool(BaseTool):
+    name = "move_file"
+    description = (
+        "Moves a file from one location to another within the "
+        "AIVA workspace. Existing destinations are never overwritten."
+    )
+
+    requires_confirmation = True
+
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "source": {"type": "string"},
+            "destination": {"type": "string"},
+        },
+        "required": ["source", "destination"],
+        "additionalProperties": False,
+    }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        source = resolve_workspace_path(arguments.get("source"))
+        destination = resolve_workspace_path(arguments.get("destination"))
+
+        if source.is_symlink() or destination.is_symlink():
+            raise ValueError("Symbolic links are not allowed.")
+
+        if not source.is_file():
+            raise ValueError("Source must be an existing file.")
+
+        if destination.exists():
+            raise ValueError("Destination already exists.")
+
+        if not destination.parent.is_dir():
+            raise ValueError("Destination directory does not exist.")
+
+        shutil.move(str(source), str(destination))
+
+        return {
+            "status": "moved",
+            "source": str(source.relative_to(WORKSPACE.resolve())),
+            "destination": str(destination.relative_to(WORKSPACE.resolve())),
+        }

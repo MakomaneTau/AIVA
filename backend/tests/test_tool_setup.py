@@ -26,3 +26,13 @@ def test_system_info_tool_execution():
 
     assert result["success"] is True
     assert "operating_system" in result["result"]
+
+
+def test_file_tools_registered():
+    executor = create_tool_executor()
+
+    assert executor.registry.has_tool("list_directory")
+    assert executor.registry.has_tool("search_files")
+    assert executor.registry.has_tool("read_text_file")
+    assert executor.registry.has_tool("create_folder")
+    assert executor.registry.has_tool("move_file")

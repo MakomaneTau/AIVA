@@ -6,6 +6,13 @@ from app.services.tools.system_tools import (
     SystemInfoTool,
     BatteryStatusTool,
 )
+from app.services.tools.file_system_tools import (
+    ListDirectoryTool,
+    SearchFilesTool,
+    ReadTextFileTool,
+    CreateFolderTool,
+    MoveFileTool,
+)
 
 
 def create_tool_executor() -> ToolExecutor:
@@ -18,5 +25,12 @@ def create_tool_executor() -> ToolExecutor:
 
     # Application tools
     registry.register(ApplicationLauncherTool())
+
+    # File system tools
+    registry.register(ListDirectoryTool())
+    registry.register(SearchFilesTool())
+    registry.register(ReadTextFileTool())
+    registry.register(CreateFolderTool())
+    registry.register(MoveFileTool())
 
     return ToolExecutor(registry)
