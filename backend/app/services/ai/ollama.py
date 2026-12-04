@@ -1,35 +1,74 @@
-import httpx 
 import json
+from typing import Any
+
+import httpx
 
 from app.core.config import OLLAMA_URL, OLLAMA_MODEL
+
 
 class OllamaService:
 
     def __init__(self):
-        self.base_url = OLLAMA_URL
+        self.base_url = OLLAMA_URL.rstrip("/")
         self.model = OLLAMA_MODEL
 
-    async def generate_response(self, messages: list[dict]) -> str:
+    async def _send_chat_request(
+        self,
+        messages: list[dict],
+        tools: list[dict] | None = None,
+    ) -> dict[str, Any]:
+
         url = f"{self.base_url}/api/chat"
 
         payload = {
             "model": self.model,
             "messages": messages,
-            "stream": False
+            "stream": False,
         }
 
+        if tools:
+            payload["tools"] = tools
+
         async with httpx.AsyncClient(timeout=180.0) as client:
-
-            response = await client.post(
-                url,
-                json=payload
-            )
-
+            response = await client.post(url, json=payload)
             response.raise_for_status()
 
             data = response.json()
 
-            return data["message"]["content"]
+        if "error" in data:
+            raise RuntimeError(data["error"])
+
+        message = data.get("message")
+
+        if not isinstance(message, dict):
+            raise RuntimeError("Ollama returned an invalid chat response.")
+
+        return message
+
+    async def generate_response(self, messages: list[dict]) -> str:
+        message = await self._send_chat_request(messages)
+        content = message.get("content")
+
+        if not isinstance(content, str):
+            raise RuntimeError("Ollama returned a chat response without text content.")
+
+        return content
+
+    async def generate_response_with_tools(
+        self,
+        messages: list[dict],
+        tools: list[dict],
+    ) -> dict[str, Any]:
+        """
+        Generate an Ollama response with optional function calls.
+
+        Returns the complete assistant message so the conversation
+        service can inspect tool_calls as well as normal text.
+        """
+        return await self._send_chat_request(
+            messages=messages,
+            tools=tools,
+        )
 
     async def generate_stream(self, messages: list[dict]):
 
@@ -38,7 +77,7 @@ class OllamaService:
         payload = {
             "model": self.model,
             "messages": messages,
-            "stream": True
+            "stream": True,
         }
 
         async with httpx.AsyncClient(timeout=180.0) as client:
@@ -46,7 +85,7 @@ class OllamaService:
             async with client.stream(
                 "POST",
                 url,
-                json=payload
+                json=payload,
             ) as response:
 
                 response.raise_for_status()
