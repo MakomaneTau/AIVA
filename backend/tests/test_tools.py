@@ -110,3 +110,33 @@ def test_list_tools_returns_independent_schemas():
     }
 
     assert "test" not in tool.input_schema["properties"]
+
+
+def test_executor_rejects_missing_required_arguments():
+    registry = ToolRegistry()
+    registry.register(DummyTool())
+
+    executor = ToolExecutor(registry)
+
+    result = executor.execute(
+        "dummy_tool",
+        {},
+    )
+
+    assert result["success"] is False
+    assert "'message' is a required property" in result["error"]
+
+
+def test_executor_rejects_invalid_argument_types():
+    registry = ToolRegistry()
+    registry.register(DummyTool())
+
+    executor = ToolExecutor(registry)
+
+    result = executor.execute(
+        "dummy_tool",
+        {"message": 123},
+    )
+
+    assert result["success"] is False
+    assert "'message': 123 is not of type 'string'" in result["error"]
