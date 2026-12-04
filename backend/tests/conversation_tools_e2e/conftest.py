@@ -38,8 +38,12 @@ def fake_ollama(monkeypatch):
             assert request.url.path == "/api/chat"
             reply_index = len(requests)
             assert reply_index < len(replies), "Unexpected Ollama chat request"
-            requests.append(json.loads(request.content))
-            return httpx.Response(200, json={"message": replies[reply_index]})
+            payload = json.loads(request.content)
+            requests.append(payload)
+            reply = replies[reply_index]
+            if payload["stream"]:
+                return httpx.Response(200, text="\n".join(map(json.dumps, reply)) + "\n")
+            return httpx.Response(200, json={"message": reply})
 
         client_factory = partial(
             httpx.AsyncClient, transport=httpx.MockTransport(respond)

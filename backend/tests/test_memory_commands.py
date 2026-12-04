@@ -17,12 +17,12 @@ def test_explicit_memory_commands(tmp_path, monkeypatch, stream):
         model_calls.append(messages)
         return {"role": "assistant", "content": "Ordinary reply"}
 
-    async def generate_stream(messages):
+    async def generate_stream_with_tools(messages, tools):
         model_calls.append(messages)
-        yield "Ordinary reply"
+        yield {"role": "assistant", "content": "Ordinary reply"}
 
     monkeypatch.setattr(routes.conversation_service.ai, "generate_response_with_tools", generate_response_with_tools)
-    monkeypatch.setattr(routes.conversation_service.ai, "generate_stream", generate_stream)
+    monkeypatch.setattr(routes.conversation_service.ai, "generate_stream_with_tools", generate_stream_with_tools)
 
     with TestClient(app) as client:
         session_id = None
@@ -35,10 +35,12 @@ def test_explicit_memory_commands(tmp_path, monkeypatch, stream):
             assert response.status_code == 200
             if stream:
                 events = [json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: ")]
+                assert events[0]["type"] == "session"
                 assert events[-1]["type"] == "done"
-                assert all(event["type"] == "token" for event in events[:-1])
-                answer = "".join(event["content"] for event in events[:-1])
                 session_id = events[-1]["session_id"]
+                assert all(event["session_id"] == session_id for event in events)
+                assert all(event["type"] == "token" for event in events[1:-1])
+                answer = "".join(event["content"] for event in events[1:-1])
             else:
                 answer = response.json()["response"]
                 session_id = response.json()["session_id"]

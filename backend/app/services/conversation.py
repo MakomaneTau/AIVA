@@ -1,12 +1,13 @@
-import httpx
+import json
 import re
 from datetime import datetime, timezone
 from uuid import uuid4
-import json
 
+import anyio
+import httpx
 from fastapi import HTTPException
 
-from app.database.connection import get_db_connection
+from app.database.connection import get_db_connection, get_messages, insert_messages
 from app.services.ai.ollama import OllamaService
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
@@ -14,6 +15,12 @@ from app.services.memory.memory_commands import MemoryCommandService
 from app.services.memory.memory_service import MemoryService
 from app.services.tools.tool_setup import create_tool_executor
 from app.services.ai.tool_schema import convert_registry_to_ollama_tools
+
+
+TOOL_ITERATION_LIMIT = (
+    "I reached the maximum number of tool-calling steps "
+    "for this request. Please try a simpler request."
+)
 
 
 class ConversationService:
@@ -175,7 +182,41 @@ class ConversationService:
             {"role": "user", "content": message},
         ]
 
-    
+    def _confirmation_required(self, tool_names):
+        for tool_name in tool_names:
+            tool = self.tool_executor.registry.get(tool_name)
+            if tool and tool.requires_confirmation:
+                return tool_name
+        return None
+
+    @staticmethod
+    def _confirmation_reply(tool_name):
+        return (
+            f"I need your confirmation before running '{tool_name}'. "
+            "No tools in this request were executed. "
+            "The confirmation interface is not available yet."
+        )
+
+    @staticmethod
+    def _parse_tool_arguments(arguments):
+        if isinstance(arguments, str):
+            try:
+                arguments = json.loads(arguments)
+            except json.JSONDecodeError:
+                return None
+        return arguments if isinstance(arguments, dict) else None
+
+    def _execute_tool(self, tool_name, arguments):
+        arguments = self._parse_tool_arguments(arguments)
+        if arguments is None:
+            return {
+                "success": False,
+                "tool": tool_name,
+                "error": "Tool arguments must be a valid JSON object.",
+            }
+
+        return self.tool_executor.execute(tool_name=tool_name, arguments=arguments)
+
     async def _generate_with_tools(
         self,
         messages: list[dict],
@@ -186,7 +227,7 @@ class ConversationService:
         Tool calls are executed by the backend, never directly by the model.
         """
 
-        for iteration in range(self.max_tool_iterations):
+        for _ in range(self.max_tool_iterations):
 
             assistant_message = await self.ai.generate_response_with_tools(
                 messages=messages,
@@ -201,19 +242,11 @@ class ConversationService:
 
             # Check whether any requested tool requires confirmation.
             # Do this before executing any tool in the batch.
-            for tool_call in tool_calls:
-                function = tool_call.get("function", {})
-                tool_name = function.get("name")
-
-                tool = self.tool_executor.registry.get(tool_name)
-
-                if tool and tool.requires_confirmation:
-                    return (
-                        f"I need your confirmation before running "
-                        f"'{tool_name}'. No tools in this request were "
-                        f"executed. The confirmation interface is not "
-                        f"available yet."
-                    )
+            confirmation = self._confirmation_required(
+                call.get("function", {}).get("name") for call in tool_calls
+            )
+            if confirmation is not None:
+                return self._confirmation_reply(confirmation)
 
             # Preserve the assistant's original tool-call message.
             messages.append(assistant_message)
@@ -225,46 +258,30 @@ class ConversationService:
                 tool_name = function.get("name")
                 arguments = function.get("arguments", {})
 
-                # Ollama normally returns arguments as an object.
-                # Handle JSON strings defensively as well.
-                if isinstance(arguments, str):
-                    try:
-                        arguments = json.loads(arguments)
-                    except json.JSONDecodeError:
-                        arguments = None
-
-                if not isinstance(arguments, dict):
-                    result = {
-                        "success": False,
-                        "tool": tool_name,
-                        "error": "Tool arguments must be a valid JSON object.",
-                    }
-                else:
-                    result = self.tool_executor.execute(
-                        tool_name=tool_name,
-                        arguments=arguments,
-                    )
+                result = self._execute_tool(tool_name, arguments)
 
                 # Return the tool result to Ollama.
-                messages.append({
+                reply = {
                     "role": "tool",
+                    "tool_name": tool_name,
                     "content": json.dumps(
                         result,
                         ensure_ascii=False,
                     ),
-                })
+                }
+                if call_id := tool_call.get("id"):
+                    reply["tool_call_id"] = call_id
+                messages.append(reply)
 
-        return (
-            "I reached the maximum number of tool-calling steps "
-            "for this request. Please try a simpler request."
-        )
+        return TOOL_ITERATION_LIMIT
 
 
     async def chat(self, message: str, session_id: str | None):
 
         now = datetime.now(timezone.utc).isoformat()
+        new_conversation = session_id is None
 
-        if session_id is None:
+        if new_conversation:
             session_id = str(uuid4())
             history = []
 
@@ -282,23 +299,7 @@ class ConversationService:
                         detail="Conversation not found"
                     )
 
-                rows = connection.execute(
-                    """
-                    SELECT role, content
-                    FROM messages
-                    WHERE conversation_id = ?
-                    ORDER BY id ASC
-                    """,
-                    (session_id,)
-                ).fetchall()
-
-                history = [
-                    {
-                        "role": row["role"],
-                        "content": row["content"]
-                    }
-                    for row in rows
-                ]
+                history = get_messages(connection, session_id)
 
         try:
             answer = self._command_reply(message, session_id)
@@ -328,7 +329,7 @@ class ConversationService:
 
         with get_db_connection() as connection:
 
-            if not history:
+            if new_conversation:
                 connection.execute(
                     """
                     INSERT INTO conversations
@@ -344,7 +345,7 @@ class ConversationService:
                 )
 
             else:
-                connection.execute(
+                updated = connection.execute(
                     """
                     UPDATE conversations
                     SET updated_at = ?
@@ -352,18 +353,13 @@ class ConversationService:
                     """,
                     (now, session_id)
                 )
+                if not updated.rowcount:
+                    raise HTTPException(status_code=404, detail="Conversation not found")
 
-            connection.executemany(
-                """
-                INSERT INTO messages
-                (conversation_id, role, content, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                [
-                    (session_id, "user", message, now),
-                    (session_id, "assistant", answer, now)
-                ]
-            )
+            insert_messages(connection, session_id, [
+                {"role": "user", "content": message},
+                {"role": "assistant", "content": answer},
+            ], now)
 
         return {
             "session_id": session_id,
@@ -410,21 +406,11 @@ class ConversationService:
                     detail="Conversation not found"
                 )
 
-            messages = connection.execute(
-                """
-                SELECT id, role, content, created_at
-                FROM messages
-                WHERE conversation_id = ?
-                ORDER BY id ASC
-                """,
-                (session_id,)
-            ).fetchall()
+            messages = get_messages(connection, session_id, include_details=True)
 
         return {
             "conversation": dict(conversation),
-            "messages": [
-                dict(message) for message in messages
-            ]
+            "messages": messages
         }
 
 
@@ -461,108 +447,185 @@ class ConversationService:
             "session_id": session_id
         }
 
-    
-    async def stream_chat(self, message: str, session_id: str | None):
-
+    def _start_stream_turn(self, message, session_id):
         now = datetime.now(timezone.utc).isoformat()
-
-        if session_id is None:
-            session_id = str(uuid4())
-            history = []
-
-            with get_db_connection() as connection:
+        with get_db_connection() as connection:
+            if session_id is None:
+                session_id = str(uuid4())
+                history = []
                 connection.execute(
                     """
-                    INSERT INTO conversations
-                    (id, title, created_at, updated_at)
+                    INSERT INTO conversations (id, title, created_at, updated_at)
                     VALUES (?, ?, ?, ?)
                     """,
-                    (session_id, message[:100], now, now)
+                    (session_id, message[:100], now, now),
                 )
+            else:
+                updated = connection.execute(
+                    "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                    (now, session_id),
+                )
+                if not updated.rowcount:
+                    raise HTTPException(status_code=404, detail="Conversation not found")
+                history = get_messages(connection, session_id)
 
-        else:
-            with get_db_connection() as connection:
-
-                conversation = connection.execute(
-                    "SELECT id FROM conversations WHERE id = ?",
-                    (session_id,)
-                ).fetchone()
-
-                if conversation is None:
-                    raise HTTPException(
-                        status_code=404,
-                        detail="Conversation not found"
-                    )
-
-                rows = connection.execute(
-                    """
-                    SELECT role, content FROM messages
-                    WHERE conversation_id = ?
-                    ORDER BY id ASC
-                    """,
-                    (session_id,)
-                ).fetchall()
-
-                history = [dict(row) for row in rows]
-
-        with get_db_connection() as connection:
-            connection.execute(
-                """
-                INSERT INTO messages
-                (conversation_id, role, content, created_at)
-                VALUES (?, ?, ?, ?)
-                """,
-                (session_id, "user", message, now)
+            turn_id = insert_messages(
+                connection, session_id, [{"role": "user", "content": message}], now,
             )
+        return session_id, turn_id, history
+
+    @staticmethod
+    def _save_stream_messages(session_id, turn_id, messages):
+        now = datetime.now(timezone.utc).isoformat()
+        with get_db_connection() as connection:
+            updated = connection.execute(
+                "UPDATE conversations SET updated_at = ? WHERE id = ?",
+                (now, session_id),
+            )
+            if updated.rowcount:
+                insert_messages(connection, session_id, messages, now, turn_id=turn_id)
+
+    def _stream_tool_requests(self, tool_calls):
+        requests = []
+        native_calls = []
+        for call in tool_calls:
+            call = call if isinstance(call, dict) else {}
+            function = call.get("function")
+            if not isinstance(function, dict):
+                function = {}
+            name = function.get("name")
+            name = name if isinstance(name, str) else ""
+            arguments = function.get("arguments", {})
+            call_id = call.get("id")
+            if not isinstance(call_id, str) or not call_id:
+                call_id = str(uuid4())
+            requests.append({
+                "tool_call_id": call_id,
+                "tool_name": name,
+                "arguments": arguments,
+            })
+            # Keep the provider's call ID and index when sending the request back.
+            native_calls.append({"id": call_id, "function": function | {
+                "name": name,
+                "arguments": self._parse_tool_arguments(arguments) or {},
+            }})
+        return requests, native_calls
+
+    async def _stream_tool_batch(self, session_id, turn_id, messages, assistant, requests, confirmation):
+        messages.append(assistant)
+        history = [assistant | {"tool_call_ids": [call["tool_call_id"] for call in requests]}]
+
+        def record_result(call, status, result):
+            reply = {
+                "role": "tool",
+                "tool_name": call["tool_name"],
+                "tool_call_id": call["tool_call_id"],
+                "content": json.dumps(result, ensure_ascii=False),
+            }
+            messages.append(reply)
+            history.append(reply | {
+                "tool_status": status,
+                "tool_arguments": call["arguments"],
+            })
 
         try:
-            answer = self._command_reply(message, session_id)
-            if answer is None:
-                messages = self._model_messages(message, history)
-                answer_parts = []
-                async for chunk in self.ai.generate_stream(messages):
-                    answer_parts.append(chunk)
-                    yield {"type": "token", "content": chunk}
-                answer = "".join(answer_parts)
-            else:
-                yield {"type": "token", "content": answer}
+            for call in requests:
+                yield {"type": "tool_request", **call}
 
-            with get_db_connection() as connection:
-                connection.execute(
-                    """
-                    INSERT INTO messages
-                    (conversation_id, role, content, created_at)
-                    VALUES (?, ?, ?, ?)
-                    """,
-                    (
-                        session_id,
-                        "assistant",
-                        answer,
-                        datetime.now(timezone.utc).isoformat()
-                    )
-                )
+            for call in requests:
+                tool_name = call["tool_name"]
+                reference = {"tool_call_id": call["tool_call_id"], "tool_name": tool_name}
+                if confirmation is not None:
+                    status = "confirmation_required" if tool_name == confirmation else "skipped"
+                    result = {"success": False, "tool": tool_name, "message": self._confirmation_reply(confirmation)}
+                    if status == "confirmation_required":
+                        result["requires_confirmation"] = True
+                else:
+                    yield {"type": "tool_status", **reference, "status": "running"}
+                    result = await anyio.to_thread.run_sync(self._execute_tool, tool_name, call["arguments"])
+                    status = "completed" if result["success"] else "failed"
 
-                connection.execute(
-                    """
-                    UPDATE conversations
-                    SET updated_at = ?
-                    WHERE id = ?
-                    """,
-                    (
-                        datetime.now(timezone.utc).isoformat(),
-                        session_id
-                    )
-                )
+                record_result(call, status, result)
+                await anyio.lowlevel.checkpoint_if_cancelled()
+                yield {"type": "tool_result", **reference, "status": status, "result": result}
+        finally:
+            # Keep the assistant request and one result per tool together in replay history.
+            for call in requests[len(history) - 1:]:
+                record_result(call, "interrupted", {
+                    "success": False,
+                    "tool": call["tool_name"],
+                    "error": "The request was interrupted before the tool returned a result.",
+                })
+            self._save_stream_messages(session_id, turn_id, history)
 
-            yield {
-                "type": "done",
-                "session_id": session_id
-            }
+    async def stream_chat(self, message: str, session_id: str | None):
+        session_id, turn_id, history = self._start_stream_turn(message, session_id)
+        yield {"type": "session", "session_id": session_id}
+        await anyio.lowlevel.checkpoint()
 
+        content = []
+
+        try:
+            try:
+                answer = self._command_reply(message, session_id)
+                if answer is None:
+                    messages = self._model_messages(message, history)
+                    for _ in range(self.max_tool_iterations):
+                        thinking = []
+                        tool_calls = []
+                        chunks = self.ai.generate_stream_with_tools(messages, self.ollama_tools)
+                        try:
+                            async for chunk in chunks:
+                                tool_calls.extend(chunk.get("tool_calls") or [])
+                                if chunk.get("thinking"):
+                                    thinking.append(chunk["thinking"])
+                                if token := chunk.get("content"):
+                                    content.append(token)
+                                    yield {"type": "token", "content": token, "session_id": session_id}
+                        finally:
+                            with anyio.CancelScope(shield=True):
+                                await chunks.aclose()
+
+                        assistant = {"role": "assistant", "content": "".join(content)}
+                        if not tool_calls:
+                            self._save_stream_messages(session_id, turn_id, [assistant])
+                            content.clear()
+                            break
+
+                        requests, assistant["tool_calls"] = self._stream_tool_requests(tool_calls)
+                        if thinking:
+                            assistant["thinking"] = "".join(thinking)
+                        confirmation = self._confirmation_required(call["tool_name"] for call in requests)
+                        content.clear()
+                        events = self._stream_tool_batch(session_id, turn_id, messages, assistant, requests, confirmation)
+                        try:
+                            async for event in events:
+                                yield {**event, "session_id": session_id}
+                        finally:
+                            await events.aclose()
+                        if confirmation is not None:
+                            answer = self._confirmation_reply(confirmation)
+                            break
+                    else:
+                        answer = TOOL_ITERATION_LIMIT
+
+                if answer is not None:
+                    self._save_stream_messages(session_id, turn_id, [{"role": "assistant", "content": answer}])
+                    yield {"type": "token", "content": answer, "session_id": session_id}
+            finally:
+                if content:
+                    self._save_stream_messages(session_id, turn_id, [
+                        {"role": "assistant", "content": "".join(content), "interrupted": True},
+                    ])
+        except httpx.TimeoutException:
+            error_message = "AIVA's AI service timed out."
+        except httpx.RequestError:
+            error_message = "AIVA cannot connect to the local AI service."
         except Exception as error:
-            yield {
-                "type": "error",
-                "message": str(error)
-            }
+            error_message = str(error)
+        else:
+            yield {"type": "done", "session_id": session_id}
+            return
 
+        yield {"type": "error", "message": error_message, "session_id": session_id}
 

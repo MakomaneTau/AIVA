@@ -15,11 +15,11 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
     async def ordinary_reply(messages, tools):
         return {"role": "assistant", "content": "Ordinary reply"}
 
-    async def ordinary_stream(messages):
-        yield "Ordinary reply"
+    async def ordinary_stream(messages, tools):
+        yield {"role": "assistant", "content": "Ordinary reply"}
 
     monkeypatch.setattr(routes.conversation_service.ai, "generate_response_with_tools", ordinary_reply)
-    monkeypatch.setattr(routes.conversation_service.ai, "generate_stream", ordinary_stream)
+    monkeypatch.setattr(routes.conversation_service.ai, "generate_stream_with_tools", ordinary_stream)
     with TestClient(app) as client:
         def chat(message, session=None):
             result = client.post("/api/chat", json={"message": message, "session_id": session})
@@ -35,7 +35,9 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
                 return chat(message, active)["response"]
             response = client.post("/api/chat/stream", json={"message": message, "session_id": active})
             events = [json.loads(line[6:]) for line in response.iter_lines() if line.startswith("data: ")]
+            assert events[0] == {"type": "session", "session_id": active}
             assert events[-1] == {"type": "done", "session_id": active}
+            assert all(event["session_id"] == active for event in events)
             return "".join(event["content"] for event in events if event["type"] == "token")
 
         answer = ask("Hey Eva, can you get the chats from the other previous messages?")

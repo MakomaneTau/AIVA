@@ -1,4 +1,6 @@
 import json
+
+import anyio
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
@@ -10,6 +12,25 @@ from app.services.memory.memory_service import MemoryService
 router = APIRouter()
 
 conversation_service = ConversationService()
+
+
+class ChatStreamResponse(StreamingResponse):
+    async def __call__(self, scope, receive, send):
+        async def send_events():
+            try:
+                await self.stream_response(send)
+            except OSError:
+                # ASGI servers can also report a closed connection on send.
+                pass
+            finally:
+                group.cancel_scope.cancel()
+                with anyio.CancelScope(shield=True):
+                    await self.body_iterator.aclose()
+
+        async with anyio.create_task_group() as group:
+            group.start_soon(send_events)
+            await self.listen_for_disconnect(receive)
+            group.cancel_scope.cancel()
 
 
 @router.get("/health")
@@ -52,17 +73,23 @@ async def delete_conversation(session_id: str):
 
 @router.post("/api/chat/stream")
 async def stream_chat(request: ChatRequest):
+    events = conversation_service.stream_chat(
+        message=request.message,
+        session_id=request.session_id,
+    )
+    # Start the turn before sending HTTP headers so invalid sessions can return 404.
+    first_event = await anext(events)
 
     async def event_generator():
+        try:
+            yield f"data: {json.dumps(first_event)}\n\n"
+            async for event in events:
+                yield f"data: {json.dumps(event)}\n\n"
+        finally:
+            with anyio.CancelScope(shield=True):
+                await events.aclose()
 
-        async for event in conversation_service.stream_chat(
-            message=request.message,
-            session_id=request.session_id
-        ):
-
-            yield f"data: {json.dumps(event)}\n\n"
-
-    return StreamingResponse(
+    return ChatStreamResponse(
         event_generator(),
         media_type="text/event-stream",
         headers={
