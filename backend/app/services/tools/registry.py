@@ -1,3 +1,4 @@
+from copy import deepcopy
 
 from app.services.tools.base import BaseTool
 
@@ -23,7 +24,7 @@ class ToolRegistry:
             {
                 "name": tool.name,
                 "description": tool.description,
-                "input_schema": tool.input_schema,
+                "input_schema": deepcopy(tool.input_schema),
                 "requires_confirmation": tool.requires_confirmation,
             }
             for tool in self._tools.values()

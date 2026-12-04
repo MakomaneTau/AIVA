@@ -95,3 +95,18 @@ def test_confirmed_execution():
     )
 
     assert result["success"] is True
+
+
+def test_list_tools_returns_independent_schemas():
+    registry = ToolRegistry()
+    tool = DummyTool()
+    registry.register(tool)
+
+    tools = registry.list_tools()
+
+    # Modify the returned schema.
+    tools[0]["input_schema"]["properties"]["test"] = {
+        "type": "string"
+    }
+
+    assert "test" not in tool.input_schema["properties"]

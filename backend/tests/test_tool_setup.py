@@ -36,3 +36,15 @@ def test_file_tools_registered():
     assert executor.registry.has_tool("read_text_file")
     assert executor.registry.has_tool("create_folder")
     assert executor.registry.has_tool("move_file")
+
+
+def test_builtin_tool_listing_returns_independent_schemas():
+    registry = create_tool_executor().registry
+    listed_tool = next(
+        tool for tool in registry.list_tools() if tool["name"] == "read_text_file"
+    )
+
+    listed_tool["input_schema"]["properties"]["path"]["type"] = "integer"
+
+    registered_tool = registry.get("read_text_file")
+    assert registered_tool.input_schema["properties"]["path"]["type"] == "string"
