@@ -7,6 +7,7 @@ python-dotenv
 pytest
 faster-whisper 
 sounddevice
+numpy
 piper-tts
 psutil
 jsonschema
