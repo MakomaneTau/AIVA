@@ -1,0 +1,16 @@
+{
+  "name": "backend",
+  "version": "1.0.0",
+  "description": "",
+  "main": "index.js",
+  "directories": {
+    "test": "tests"
+  },
+  "scripts": {
+    "dev": "uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "test": "powershell.exe -NoProfile -Command \"& .\\.venv\\Scripts\\python.exe -m pytest -v -p no:cacheprovider --basetemp (Join-Path ([IO.Path]::GetTempPath()) ('aiva-pytest-' + [guid]::NewGuid())) tests; exit $LASTEXITCODE\""
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC"
+}
