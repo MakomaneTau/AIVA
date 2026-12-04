@@ -9,3 +9,4 @@ faster-whisper
 sounddevice
 piper-tts
 psutil
+jsonschema
