@@ -9,7 +9,11 @@ import httpx
 
 from app.services.voice.speech_to_text import SpeechToTextService
 from app.services.voice.text_to_speech import TextToSpeechService
+from concurrent.futures import ThreadPoolExecutor, wait
+from threading import Event
+from time import monotonic, sleep
 
+from app.services.voice.voice_activity import VoiceActivityDetector
 
 API_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"{API_URL}/api/chat/stream"
@@ -94,7 +98,28 @@ class AIVAVoiceAssistant:
         print("A new conversation has been started.")
 
     def listen(self):
-        audio = self.stt.record_audio(duration=5)
+        detector = VoiceActivityDetector()
+
+        with self.stt.open_microphone() as mic:
+            deadline = monotonic() + 10
+            started = False
+
+            # Allow 10 seconds to start talking. Once speech starts,
+            # let the detector decide when the utterance is complete.
+            while started or monotonic() < deadline:
+                block = mic.read()
+                if block is None:
+                    continue
+
+                onset, audio = detector.feed(block)
+                started = started or onset
+
+                if audio is not None:
+                    break
+            else:
+                return ""
+
+        # The microphone is closed before transcription or playback.
         return self.stt.transcribe(audio).strip()
 
     def process_message(self, message):
@@ -194,10 +219,30 @@ class AIVAVoiceAssistant:
         return None
 
     def speak(self, text: str):
+        stop = Event()
+        print("AIVA is replying. Press Ctrl+C to stop this reply.")
+
         try:
-            self.tts.speak(text)
-        except (OSError, RuntimeError, UnicodeError, subprocess.CalledProcessError) as error:
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                reply = pool.submit(self.tts.speak, text, stop_event=stop)
+
+                try:
+                    # Keep the CLI responsive to Ctrl+C while Piper runs.
+                    while not reply.done():
+                        wait([reply], timeout=0.05)
+                    reply.result()
+                except KeyboardInterrupt:
+                    print("\nStopping reply.")
+                finally:
+                    # Signal Piper before the executor waits for its worker.
+                    stop.set()
+
+        except (OSError, RuntimeError, UnicodeError,
+                subprocess.CalledProcessError) as error:
             print(f"Could not play speech. {error}")
+
+        # Give the speaker output a moment to decay before the next prompt.
+        sleep(0.3)
 
     def run(self):
         print("\n================================")

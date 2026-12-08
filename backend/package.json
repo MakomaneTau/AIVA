@@ -8,6 +8,7 @@
   },
   "scripts": {
     "dev": "uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
+    "voice": "python voice_assistant.py",
     "test": "powershell.exe -NoProfile -Command \"& .\\.venv\\Scripts\\python.exe -m pytest -v -p no:cacheprovider --basetemp (Join-Path ([IO.Path]::GetTempPath()) ('aiva-pytest-' + [guid]::NewGuid())) tests; exit $LASTEXITCODE\""
   },
   "keywords": [],
