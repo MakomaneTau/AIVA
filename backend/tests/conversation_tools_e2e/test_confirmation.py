@@ -165,6 +165,74 @@ def test_changed_workspace_fails_without_executing(
     assert not other_workspace.exists()
 
 
+@pytest.mark.parametrize("streamed", [False, True])
+def test_create_file_requires_approval_and_preserves_content(chat_client, fake_ollama, workspace, streamed):
+    content = "# Fibonacci sequence\na, b = 0, 1\nprint('résultat', a + b)\n"
+    arguments = {"path": "hello.py", "content": content}
+    reply = tool_reply(("create_file", arguments))
+    requests = fake_ollama(frames(reply) if streamed else reply)
+    prompt = "Create a file called hello.py with code that counts Fibonacci numbers."
+    if streamed:
+        _, approval, _ = stream(chat_client, prompt)
+    else:
+        approval = post_chat(chat_client, prompt)["approval"]
+    assert any(tool["function"]["name"] == "create_file" for tool in requests[0]["tools"])
+    path = workspace / "hello.py"
+    assert approval["arguments"] == arguments
+    assert approval["action_details"]["destination"] == str(path)
+    assert not path.exists()
+    result = decide(chat_client, approval)
+    assert result["status"] == "succeeded"
+    assert result["result"]["result"]["size_bytes"] == len(content.encode())
+    assert path.read_bytes() == content.encode()
+    assert file_system_tools.ReadTextFileTool().execute({"path": "hello.py"})["content"] == content
+    assert decide(chat_client, approval) == result
+
+
+def test_cli_previews_code_before_spoken_file_approval(chat_client, fake_ollama, workspace, monkeypatch, capsys):
+    content = "print('hello')\n"
+    fake_ollama(frames(tool_reply(("create_file", {"path": "hello.py", "content": content}))))
+    _, event, _ = stream(chat_client, "Create the file")
+    path = workspace / "hello.py"
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.speak = Mock(return_value=True)
+
+    def listen():
+        assert content in capsys.readouterr().out
+        assert str(path) in assistant.speak.call_args.args[0]
+        assert not path.exists()
+        return "I approve."
+
+    assistant.listen = listen
+    monkeypatch.setattr(voice_assistant.httpx, "post", lambda url, json, timeout: chat_client.post(
+        urlsplit(url).path, json=json,
+    ))
+    assistant._decide_approval(voice_assistant.ToolApproval.model_validate(event))
+    assert path.read_text() == content
+    assistant.speak.assert_called_with("I created the file.")
+
+
+def test_file_rejection_and_destination_conflict(chat_client, fake_ollama, workspace):
+    reply = tool_reply(("create_file", {"path": "hello.py", "content": "print(1)"}))
+    fake_ollama(reply, reply)
+    path = workspace / "hello.py"
+    approval = post_chat(chat_client, "Create the file")["approval"]
+    assert decide(chat_client, approval, "reject")["status"] == "rejected"
+    assert not path.exists()
+    approval = post_chat(chat_client, "Create the file")["approval"]
+    path.write_text("keep me")
+    assert decide(chat_client, approval)["status"] == "failed"
+    assert path.read_text() == "keep me"
+
+
+@pytest.mark.parametrize("path", ["../hello.py", "hello.exe", "missing/hello.py"])
+def test_invalid_create_file_targets_are_blocked(chat_client, fake_ollama, workspace, path):
+    fake_ollama(tool_reply(("create_file", {"path": path, "content": "abc"})))
+    response = post_chat(chat_client, "Create the file")
+    assert "approval" not in response
+    assert "couldn't prepare" in response["response"]
+
+
 def test_move_approval_shows_both_paths_and_moves_only_after_approval(chat_client, fake_ollama, workspace):
     source = workspace / "draft.txt"
     source.write_text("Draft")

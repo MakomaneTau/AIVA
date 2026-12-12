@@ -272,6 +272,10 @@ class AIVAVoiceAssistant:
             print("Enter a to approve or r to reject.")
 
     def _decide_approval(self, approval: ToolApproval):
+        if approval.tool_name == "create_file":
+            print("Proposed file contents:")
+            for line in approval.arguments["content"].split("\n"):
+                print("|", "".join(c if c.isprintable() or c == "\t" else ascii(c)[1:-1] for c in line))
         decision = self._ask_approval(approval.action_details["prompt"])
         if decision is None:
             return
@@ -298,6 +302,7 @@ class AIVAVoiceAssistant:
                 if recorded.result is not None:
                     print(json.dumps(recorded.result.get("result"), ensure_ascii=False))
                 outcome = {
+                    "create_file": "I created the file.",
                     "create_folder": "I created the folder.",
                     "move_file": "I moved the file.",
                     "launch_application": "I launched the application.",

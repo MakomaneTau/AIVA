@@ -10,6 +10,7 @@ from app.services.tools.file_system_tools import (
     ListDirectoryTool,
     SearchFilesTool,
     ReadTextFileTool,
+    CreateFileTool,
     CreateFolderTool,
     MoveFileTool,
 )
@@ -30,6 +31,7 @@ def create_tool_executor() -> ToolExecutor:
     registry.register(ListDirectoryTool())
     registry.register(SearchFilesTool())
     registry.register(ReadTextFileTool())
+    registry.register(CreateFileTool())
     registry.register(CreateFolderTool())
     registry.register(MoveFileTool())
 

@@ -1,6 +1,7 @@
 import os
 import shutil
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Any
 
 from app.services.tools.base import BaseTool
@@ -192,6 +193,61 @@ class ReadTextFileTool(BaseTool):
             "content": content,
             "size_bytes": path.stat().st_size,
         }
+
+
+class CreateFileTool(BaseTool):
+    name = "create_file"
+    description = (
+        "Create a new UTF-8 text or source file after user approval. "
+        "Supply a workspace-relative path such as hello.py and the complete file content. "
+        "Existing files cannot be overwritten. Maximum size 1 MB."
+    )
+    requires_confirmation = True
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "content": {"type": "string", "description": "Literal file text, without Markdown code fences."},
+        },
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }
+
+    @staticmethod
+    def _target(arguments: dict[str, Any]) -> tuple[Path, bytes]:
+        path = resolve_workspace_path(arguments["path"])
+        if path.suffix.lower() not in ALLOWED_TEXT_EXTENSIONS:
+            raise ValueError("This file type is not supported.")
+        if path.exists():
+            raise ValueError("The destination already exists.")
+        if path.parent != WORKSPACE.resolve() and not path.parent.is_dir():
+            raise ValueError("Destination directory does not exist.")
+        data = arguments["content"].encode("utf-8")
+        if len(data) > MAX_FILE_SIZE:
+            raise ValueError("File exceeds the 1 MB size limit.")
+        return path, data
+
+    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
+        path, data = self._target(arguments)
+        return {
+            "workspace": str(WORKSPACE.resolve()),
+            "destination": str(path),
+            "prompt": f'Create file "{path}" with {len(data)} bytes?',
+        }
+
+    def execute(self, arguments: dict[str, Any]) -> dict:
+        path, data = self._target(arguments)
+        root = WORKSPACE.resolve()
+        root.mkdir(exist_ok=True)
+        # Publish only a complete file, without replacing a concurrent creation.
+        with TemporaryDirectory(dir=path.parent) as staging:
+            draft = Path(staging) / "content"
+            draft.write_bytes(data)
+            try:
+                os.link(draft, path)
+            except FileExistsError:
+                raise ValueError("The destination already exists.") from None
+        return {"status": "created", "path": str(path.relative_to(root)), "size_bytes": len(data)}
 
 
 class CreateFolderTool(BaseTool):
