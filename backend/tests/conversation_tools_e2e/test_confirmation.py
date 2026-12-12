@@ -262,8 +262,16 @@ def test_interrupted_execution_is_uncertain_and_never_replayed(
     execute_tool.assert_called_once()
 
 
-def test_cli_displays_recorded_execution_failure(
-    chat_client, fake_ollama, workspace, monkeypatch, capsys,
+@pytest.mark.parametrize(("reply", "status", "outcome"), [
+    ("I approve.", "succeeded", "I created the folder."),
+    ("Yes, please.", "succeeded", "I created the folder."),
+    ("No, thank you.", "rejected", "Request rejected."),
+    ("Yes, but wait.", "failed", "The folder or path already exists."),
+    ("", "failed", "The folder or path already exists."),
+    (None, "failed", "The folder or path already exists."),
+])
+def test_cli_speaks_recorded_outcome_after_voice_or_keyboard_decision(
+    chat_client, fake_ollama, workspace, monkeypatch, capsys, reply, status, outcome,
 ):
     fake_ollama(frames(folder_reply()))
     destination = workspace / "reports"
@@ -277,6 +285,7 @@ def test_cli_displays_recorded_execution_failure(
         stream_closed = True
 
     def approve(prompt):
+        assert status == "failed"
         assert stream_closed
         assert str(workspace) in prompt
         assert str(destination) in prompt
@@ -296,15 +305,38 @@ def test_cli_displays_recorded_execution_failure(
     monkeypatch.setattr("builtins.input", approve)
     assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
     assistant.session_id = None
+    spoken = []
+
+    def speak(text):
+        assert stream_closed
+        spoken.append(text)
+        return reply is not None
+
+    def listen():
+        assert reply is not None
+        assert len(spoken) == 1
+        assert str(destination) in spoken[0]
+        assert not destination.exists()
+        return reply
+
+    assistant.speak = speak
+    assistant.listen = listen
 
     assert assistant.process_message("Create a reports folder.") is None
     output = capsys.readouterr().out
-    assert "create_folder [failed]" in output
-    assert "The folder or path already exists." in output
-    assert destination.read_text() == "keep me"
+    assert f"create_folder [{status}]" in output
+    assert len(spoken) == 2
+    assert outcome in spoken[-1]
+    if status == "failed":
+        assert destination.read_text() == "keep me"
+    elif status == "succeeded":
+        assert destination.is_dir()
+    else:
+        assert not destination.exists()
     with get_db_connection() as db:
         approval_id = db.execute("SELECT approval_id FROM tool_approvals").fetchone()["approval_id"]
     recorded = decide(chat_client, {"session_id": assistant.session_id, "approval_id": approval_id})
-    assert recorded["status"] == "failed"
-    assert recorded["decision"] == "approve"
-    assert recorded["result"]["success"] is False
+    assert recorded["status"] == status
+    assert recorded["decision"] == ("reject" if status == "rejected" else "approve")
+    if status == "failed":
+        assert recorded["result"]["success"] is False

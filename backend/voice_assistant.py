@@ -6,6 +6,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import httpx
+from sounddevice import PortAudioError
 
 from app.schemas.approval import ToolApproval
 from app.services.voice.speech_to_text import SpeechToTextService
@@ -232,38 +233,80 @@ class AIVAVoiceAssistant:
             return None
         return "".join(answer_parts)
 
-    def _decide_approval(self, approval: ToolApproval):
+    def _ask_approval(self, prompt: str) -> str | None:
+        print(prompt, flush=True)
+        if self.speak(f"{prompt} Say I approve, or no thank you."):
+            print("Listening for your decision...", flush=True)
+            try:
+                reply = self.listen()
+            except (PortAudioError, OSError, RuntimeError, ValueError) as error:
+                print(f"Could not hear your decision. {error}")
+            else:
+                print(f"You: {reply or '[silence]'}")
+                # Match the entire reply so a qualification cannot authorize an action.
+                words = " ".join(reply.casefold().strip().rstrip(".!").replace(",", " ").split())
+                if words in ("yes", "yes please", "approve", "i approve"):
+                    return "approve"
+                if words in ("no", "no thank you", "no thanks", "reject", "i reject", "cancel"):
+                    return "reject"
+                print("I couldn't confirm your decision. Please use the keyboard.")
+
         choices = {"a": "approve", "approve": "approve", "r": "reject", "reject": "reject"}
         while True:
             try:
-                choice = input(f"{approval.action_details['prompt']} [a]pprove / [r]eject: ").strip().casefold()
+                choice = input(f"{prompt} [a]pprove / [r]eject: ").strip().casefold()
             except EOFError:
                 print("Approval is still pending.")
-                return
+                return None
             if choice in choices:
-                break
+                return choices[choice]
             print("Enter a to approve or r to reject.")
+
+    def _decide_approval(self, approval: ToolApproval):
+        decision = self._ask_approval(approval.action_details["prompt"])
+        if decision is None:
+            return
 
         url = f"{API_URL}/api/conversations/{approval.session_id}/approvals/{approval.approval_id}/decision"
         try:
-            response = httpx.post(url, json={"decision": choices[choice]}, timeout=30.0)
+            response = httpx.post(url, json={"decision": decision}, timeout=30.0)
             response.raise_for_status()
             recorded = ToolApproval.model_validate(response.json())
+            if (recorded.approval_id, recorded.session_id) != (approval.approval_id, approval.session_id):
+                raise ValueError("The backend returned a different approval.")
         except httpx.HTTPStatusError as error:
             print(f"Approval decision failed ({error.response.status_code}). {error.response.text}")
+            self.speak("I couldn't verify the outcome of that request.")
             return
         except (httpx.RequestError, ValueError) as error:
             print(f"Could not verify the approval outcome. {error}")
+            self.speak("I couldn't verify the outcome of that request.")
             return
 
         print(f"{recorded.tool_name} [{recorded.status}]")
-        if recorded.status == "executing":
-            print("Execution was claimed and the outcome is still unconfirmed.")
-        elif recorded.result is not None:
-            detail = recorded.result.get("error") or json.dumps(recorded.result.get("result"), ensure_ascii=False)
-            print(detail)
+        match recorded.status:
+            case "succeeded":
+                if recorded.result is not None:
+                    print(json.dumps(recorded.result.get("result"), ensure_ascii=False))
+                outcome = {
+                    "create_folder": "I created the folder.",
+                    "move_file": "I moved the file.",
+                    "launch_application": "I launched the application.",
+                }.get(recorded.tool_name, "The action succeeded.")
+            case "failed":
+                outcome = (recorded.result or {}).get("error") or "The action failed."
+            case "rejected":
+                outcome = "Request rejected. I didn't run the action."
+            case "expired":
+                outcome = "The request expired. I didn't run the action."
+            case "executing":
+                outcome = "Execution started. The outcome is still unconfirmed."
+            case "pending":
+                outcome = "The request is still pending."
+        print(outcome)
+        self.speak(outcome)
 
-    def speak(self, text: str):
+    def speak(self, text: str) -> bool:
         stop = Event()
         print("AIVA is replying. Press Ctrl+C to stop this reply.")
 
@@ -278,6 +321,7 @@ class AIVAVoiceAssistant:
                     reply.result()
                 except KeyboardInterrupt:
                     print("\nStopping reply.")
+                    return False
                 finally:
                     # Signal Piper before the executor waits for its worker.
                     stop.set()
@@ -285,15 +329,19 @@ class AIVAVoiceAssistant:
         except (OSError, RuntimeError, UnicodeError,
                 subprocess.CalledProcessError) as error:
             print(f"Could not play speech. {error}")
+            return False
 
         # Give the speaker output a moment to decay before the next prompt.
         sleep(0.3)
+        return True
 
     def run(self):
         print("\n================================")
         print("       AIVA VOICE ASSISTANT")
         print("================================")
         print("Press ENTER to speak.")
+        print("For approvals, say 'I approve' or 'no thank you' after the prompt.")
+        print("Press Ctrl+C during the approval prompt to switch to typing.")
         print("Say 'new conversation' to start fresh.")
         print("Say 'previous conversation' to hear your prompts from the most recent other chat.")
         print("Say 'previous conversations' to list your saved chats by title and date.")
