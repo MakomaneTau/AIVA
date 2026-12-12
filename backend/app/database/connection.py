@@ -66,6 +66,27 @@ def initialize_database():
             ON messages(conversation_id)
         """)
 
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS tool_approvals (
+                approval_id TEXT PRIMARY KEY,
+                session_id TEXT NOT NULL REFERENCES conversations(id),
+                tool_name TEXT NOT NULL,
+                arguments TEXT NOT NULL,
+                action_details TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                expires_at TEXT NOT NULL,
+                status TEXT NOT NULL CHECK (
+                    status IN ('pending', 'executing', 'succeeded', 'failed', 'rejected', 'expired')
+                ),
+                decision TEXT CHECK (decision IN ('approve', 'reject')),
+                decided_at TEXT,
+                result TEXT
+            )
+        """)
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_tool_approvals_session
+            ON tool_approvals(session_id)
+        """)
 
         connection.execute("""
             CREATE TABLE IF NOT EXISTS memories (

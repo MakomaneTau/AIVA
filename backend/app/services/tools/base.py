@@ -19,6 +19,10 @@ class BaseTool(ABC):
     input_schema: dict[str, Any] = {}
     requires_confirmation: bool = False
 
+    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str] | None:
+        """Describe the exact action a client can ask the user to approve."""
+        return None
+
     @abstractmethod
     def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """

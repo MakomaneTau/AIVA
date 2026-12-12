@@ -1,0 +1,28 @@
+from datetime import datetime
+from typing import Any, Literal
+
+from pydantic import BaseModel, ConfigDict
+
+
+ApprovalDecision = Literal["approve", "reject"]
+ApprovalStatus = Literal["pending", "executing", "succeeded", "failed", "rejected", "expired"]
+
+
+class ApprovalDecisionRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    decision: ApprovalDecision
+
+
+class ToolApproval(BaseModel):
+    approval_id: str
+    session_id: str
+    tool_name: str
+    arguments: dict[str, Any]
+    action_details: dict[str, str]
+    created_at: datetime
+    expires_at: datetime
+    status: ApprovalStatus
+    decision: ApprovalDecision | None = None
+    decided_at: datetime | None = None
+    result: dict[str, Any] | None = None

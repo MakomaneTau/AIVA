@@ -31,8 +31,8 @@ def resolve_workspace_path(relative_path: str) -> Path:
 
     supplied_path = Path(relative_path)
 
-    if supplied_path.is_absolute():
-        raise ValueError("Absolute paths are not allowed.")
+    if supplied_path.anchor:
+        raise ValueError("Paths must be relative to the workspace.")
 
     if ".." in supplied_path.parts:
         raise ValueError("Parent directory traversal is not allowed.")
@@ -44,6 +44,11 @@ def resolve_workspace_path(relative_path: str) -> Path:
     for part in supplied_path.parts:
         if part in ("", "."):
             continue
+
+        if os.name == "nt" and (part.endswith((".", " ")) or ":" in part):
+            raise ValueError("Windows path components cannot end in a dot or space or contain a colon.")
+        if any(ord(character) < 32 for character in part):
+            raise ValueError("Path components cannot contain control characters.")
 
         candidate = candidate / part
 
@@ -204,6 +209,15 @@ class CreateFolderTool(BaseTool):
         "additionalProperties": False,
     }
 
+    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
+        workspace = WORKSPACE.resolve()
+        destination = resolve_workspace_path(arguments["path"])
+        return {
+            "workspace": str(workspace),
+            "destination": str(destination),
+            "prompt": f'Create folder "{destination}" inside workspace "{workspace}"?',
+        }
+
     def execute(self, arguments: dict[str, Any]) -> dict:
         path = resolve_workspace_path(arguments.get("path"))
 
@@ -237,9 +251,24 @@ class MoveFileTool(BaseTool):
         "additionalProperties": False,
     }
 
+    @staticmethod
+    def _paths(arguments: dict[str, Any]) -> tuple[Path, Path]:
+        return (
+            resolve_workspace_path(arguments.get("source")),
+            resolve_workspace_path(arguments.get("destination")),
+        )
+
+    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
+        source, destination = self._paths(arguments)
+        return {
+            "workspace": str(WORKSPACE.resolve()),
+            "source": str(source),
+            "destination": str(destination),
+            "prompt": f'Move file "{source}" to "{destination}"?',
+        }
+
     def execute(self, arguments: dict[str, Any]) -> dict:
-        source = resolve_workspace_path(arguments.get("source"))
-        destination = resolve_workspace_path(arguments.get("destination"))
+        source, destination = self._paths(arguments)
 
         if source.is_symlink() or destination.is_symlink():
             raise ValueError("Symbolic links are not allowed.")

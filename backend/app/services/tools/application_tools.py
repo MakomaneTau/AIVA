@@ -99,7 +99,7 @@ class ApplicationLauncherTool(BaseTool):
 
         return None
 
-    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+    def _application_target(self, arguments: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(arguments, dict):
             raise ValueError("Arguments must be an object.")
 
@@ -121,6 +121,19 @@ class ApplicationLauncherTool(BaseTool):
             raise ValueError(
                 f"{app_name} could not be found on this computer."
             )
+        return app_name, executable_path
+
+    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
+        app_name, executable = self._application_target(arguments)
+        path = str(Path(executable).resolve())
+        return {
+            "application": app_name,
+            "executable": path,
+            "prompt": f'Launch {app_name} from "{path}"?',
+        }
+
+    def execute(self, arguments: dict[str, Any]) -> dict[str, Any]:
+        app_name, executable_path = self._application_target(arguments)
 
         subprocess.Popen(
             [executable_path],
