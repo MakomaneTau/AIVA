@@ -7,7 +7,46 @@ from threading import Event
 
 import pytest
 
+import voice_assistant
 from app.services.voice import text_to_speech
+
+
+@pytest.mark.parametrize("approval", [False, True])
+def test_ctrl_c_during_speech_exits_without_reading_another_prompt(monkeypatch, approval):
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.tts = text_to_speech.TextToSpeechService()
+    stopped = Event()
+    prompts = []
+
+    def speak(text, *, stop_event):
+        if stop_event.wait(2):
+            stopped.set()
+
+    def interrupt():
+        raise KeyboardInterrupt
+
+    def enter(prompt):
+        prompts.append(prompt)
+        assert len(prompts) == 1
+        return ""
+
+    monkeypatch.setattr(assistant.tts, "speak", speak)
+    monkeypatch.setattr(voice_assistant, "escape_pressed", interrupt)
+    monkeypatch.setattr("builtins.input", enter)
+    assistant.listen = lambda: "Open Chrome"
+    assistant.process_message = lambda message: assistant._ask_approval("Launch Chrome?") if approval else "Hello"
+    assistant.run()
+    assert stopped.is_set()
+    assert len(prompts) == 1
+
+
+def test_escape_stops_approval_speech_and_allows_typing(monkeypatch):
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.tts = text_to_speech.TextToSpeechService()
+    monkeypatch.setattr(assistant.tts, "speak", lambda text, stop_event: stop_event.wait(2))
+    monkeypatch.setattr(voice_assistant, "escape_pressed", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda prompt: "reject")
+    assert assistant._ask_approval("Launch Chrome?") == "reject"
 
 
 def test_barge_in_terminates_piper_and_removes_partial_audio(tmp_path, monkeypatch):

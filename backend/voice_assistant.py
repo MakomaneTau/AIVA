@@ -1,9 +1,16 @@
 
 import json
 import subprocess
+import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor, wait
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from threading import Event
+from time import monotonic, sleep
+
+if sys.platform == "win32":
+    import msvcrt
 
 import httpx
 from sounddevice import PortAudioError
@@ -11,16 +18,18 @@ from sounddevice import PortAudioError
 from app.schemas.approval import ToolApproval
 from app.services.voice.speech_to_text import SpeechToTextService
 from app.services.voice.text_to_speech import TextToSpeechService
-from concurrent.futures import ThreadPoolExecutor, wait
-from threading import Event
-from time import monotonic, sleep
-
 from app.services.voice.voice_activity import VoiceActivityDetector
 
 API_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"{API_URL}/api/chat/stream"
 
 SESSION_FILE = Path(__file__).parent / "active_session.json"
+
+
+def escape_pressed() -> bool:
+    if sys.platform != "win32" or not sys.stdin.isatty():
+        return False
+    return msvcrt.kbhit() and msvcrt.getwch() == "\x1b"
 
 
 def chat_events(response: httpx.Response) -> Iterator[dict]:
@@ -308,20 +317,19 @@ class AIVAVoiceAssistant:
 
     def speak(self, text: str) -> bool:
         stop = Event()
-        print("AIVA is replying. Press Ctrl+C to stop this reply.")
+        print("AIVA is replying. Press Esc to stop this reply or Ctrl+C to quit.")
 
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
-                reply = pool.submit(self.tts.speak, text, stop_event=stop)
-
                 try:
-                    # Keep the CLI responsive to Ctrl+C while Piper runs.
+                    reply = pool.submit(self.tts.speak, text, stop_event=stop)
+                    # Ctrl+C also interrupts npm. Let it unwind the entire CLI.
                     while not reply.done():
+                        if escape_pressed():
+                            print("\nStopping reply.")
+                            return False
                         wait([reply], timeout=0.05)
                     reply.result()
-                except KeyboardInterrupt:
-                    print("\nStopping reply.")
-                    return False
                 finally:
                     # Signal Piper before the executor waits for its worker.
                     stop.set()
@@ -341,7 +349,8 @@ class AIVAVoiceAssistant:
         print("================================")
         print("Press ENTER to speak.")
         print("For approvals, say 'I approve' or 'no thank you' after the prompt.")
-        print("Press Ctrl+C during the approval prompt to switch to typing.")
+        print("Press Esc during the approval prompt to switch to typing.")
+        print("Press Ctrl+C to quit AIVA.")
         print("Say 'new conversation' to start fresh.")
         print("Say 'previous conversation' to hear your prompts from the most recent other chat.")
         print("Say 'previous conversations' to list your saved chats by title and date.")
@@ -381,7 +390,7 @@ class AIVAVoiceAssistant:
                 if answer:
                     self.speak(answer)
 
-        except KeyboardInterrupt:
+        except (KeyboardInterrupt, EOFError):
             print("\nShutting down AIVA...")
 
         finally:
