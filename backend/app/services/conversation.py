@@ -89,30 +89,48 @@ class ConversationService:
     def _chat_result(session_id: str | None, answer: str) -> dict:
         return {"session_id": session_id, "response": answer, "provider": "ollama", "model": OLLAMA_MODEL}
 
-    def _confirmation_required(self, tool_names):
-        for tool_name in tool_names:
-            tool = self.tool_executor.registry.get(tool_name)
+    def _protected_calls(self, requests):
+        protected = []
+        for call in requests:
+            tool = self.tool_executor.registry.get(call["tool_name"])
             if tool and tool.requires_confirmation:
-                return tool_name
-        return None
+                protected.append(call)
+        return protected
 
     @staticmethod
     def _confirmation_reply(tool_name):
         return (
             f"I need your confirmation before running '{tool_name}'. "
-            "Please request this action on its own."
+            "Please request protected actions separately from other tools."
         )
 
     @staticmethod
     def _approval_reply(approval: ToolApproval) -> str:
         return f"Approval required. {approval.action_details['prompt']}"
 
-    def _prepare_confirmation(self, session_id: str, tool_name: str, arguments) -> str | ToolApproval:
+    @staticmethod
+    def _approval_message(approval: ToolApproval) -> dict:
+        return {
+            "role": "assistant",
+            "content": ConversationService._approval_reply(approval),
+            "approval_request_id": approval.approval_id,
+        }
+
+    def _prepare_confirmation(self, session_id: str, requests) -> str | ToolApproval:
+        approvals = []
+        for call in requests:
+            approval = self._prepare_action(session_id, call["tool_name"], call["arguments"], approvals)
+            if isinstance(approval, str):
+                return approval
+            approvals.append(approval)
+        return ToolApprovalService.group(approvals)
+
+    def _prepare_action(self, session_id: str, tool_name: str, arguments, previous) -> str | ToolApproval:
         try:
             parsed = self._parse_tool_arguments(arguments)
             if parsed is None:
                 raise ValueError("Tool arguments must be a valid JSON object.")
-            approval = self.approvals.prepare(session_id, tool_name, parsed)
+            approval = self.approvals.prepare(session_id, tool_name, parsed, previous=tuple(previous))
         except (ValueError, OSError, RuntimeError) as error:
             return f"I couldn't prepare '{tool_name}' for approval. {error}"
 
@@ -168,14 +186,12 @@ class ConversationService:
 
             # Check whether any requested tool requires confirmation.
             # Do this before executing any tool in the batch.
-            confirmation = self._confirmation_required(
-                call.get("function", {}).get("name") for call in tool_calls
-            )
-            if confirmation is not None:
-                if len(tool_calls) == 1:
-                    arguments = tool_calls[0]["function"].get("arguments", {})
-                    return self._prepare_confirmation(session_id, confirmation, arguments)
-                return self._confirmation_reply(confirmation)
+            requests, _ = self._tool_requests(tool_calls)
+            protected = self._protected_calls(requests)
+            if protected:
+                if len(protected) == len(requests):
+                    return self._prepare_confirmation(session_id, protected)
+                return self._confirmation_reply(protected[0]["tool_name"])
 
             # Preserve the assistant's original tool-call message.
             messages.append(assistant_message)
@@ -228,6 +244,7 @@ class ConversationService:
                         detail="Conversation not found"
                     )
 
+                self.approvals.expire_pending(connection, session_id)
                 history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
 
         approval = None
@@ -292,10 +309,9 @@ class ConversationService:
                 if not updated.rowcount:
                     raise HTTPException(status_code=404, detail="Conversation not found")
 
-            insert_messages(connection, session_id, [
-                {"role": "user", "content": message},
-                {"role": "assistant", "content": answer},
-            ], now)
+            turn_id = insert_messages(connection, session_id, [{"role": "user", "content": message}], now)
+            reply = self._approval_message(approval) if approval else {"role": "assistant", "content": answer}
+            insert_messages(connection, session_id, [reply], now, turn_id=turn_id)
             if approval is not None:
                 self.approvals.save(connection, approval)
 
@@ -327,6 +343,7 @@ class ConversationService:
                     detail="Conversation not found"
                 )
 
+            self.approvals.expire_pending(connection, session_id)
             messages = get_messages(connection, session_id, include_details=True)
 
         return {
@@ -393,6 +410,7 @@ class ConversationService:
                 )
                 if not updated.rowcount:
                     raise HTTPException(status_code=404, detail="Conversation not found")
+                self.approvals.expire_pending(connection, session_id)
                 history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
 
             turn_id = insert_messages(
@@ -414,7 +432,7 @@ class ConversationService:
             elif approval is not None:
                 raise HTTPException(status_code=404, detail="Conversation not found")
 
-    def _stream_tool_requests(self, tool_calls):
+    def _tool_requests(self, tool_calls):
         requests = []
         native_calls = []
         for call in tool_calls:
@@ -532,17 +550,18 @@ class ConversationService:
                             content.clear()
                             break
 
-                        requests, assistant["tool_calls"] = self._stream_tool_requests(tool_calls)
+                        requests, assistant["tool_calls"] = self._tool_requests(tool_calls)
                         if thinking:
                             assistant["thinking"] = "".join(thinking)
-                        confirmation = self._confirmation_required(call["tool_name"] for call in requests)
+                        protected = self._protected_calls(requests)
+                        confirmation = protected[0]["tool_name"] if protected else None
                         content.clear()
-                        if confirmation is not None and len(requests) == 1:
-                            result = self._prepare_confirmation(session_id, confirmation, requests[0]["arguments"])
+                        if protected and len(protected) == len(requests):
+                            result = self._prepare_confirmation(session_id, protected)
                             if isinstance(result, ToolApproval):
-                                self._save_stream_messages(session_id, turn_id, [
-                                    {"role": "assistant", "content": self._approval_reply(result)},
-                                ], approval=result)
+                                self._save_stream_messages(
+                                    session_id, turn_id, [self._approval_message(result)], approval=result,
+                                )
                                 yield {"type": "tool.approval_required", **result.model_dump(mode="json")}
                             else:
                                 answer = result

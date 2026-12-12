@@ -179,7 +179,7 @@ async def test_confirmation_required_tool_is_not_executed():
     ], "test-session")
 
     assert "confirmation" in result.lower()
-    service.approvals.prepare.assert_called_once_with("test-session", "list_directory", {"path": "."})
+    service.approvals.prepare.assert_called_once_with("test-session", "list_directory", {"path": "."}, previous=())
     service.tool_executor.execute.assert_not_called()
 
 

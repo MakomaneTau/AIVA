@@ -14,15 +14,23 @@ class ApprovalDecisionRequest(BaseModel):
     decision: ApprovalDecision
 
 
-class ToolApproval(BaseModel):
-    approval_id: str
-    session_id: str
+class ToolAction(BaseModel):
     tool_name: str
     arguments: dict[str, Any]
     action_details: dict[str, str]
+
+
+class ToolApproval(ToolAction):
+    approval_id: str
+    session_id: str
     created_at: datetime
     expires_at: datetime
     status: ApprovalStatus
     decision: ApprovalDecision | None = None
     decided_at: datetime | None = None
     result: dict[str, Any] | None = None
+
+    def actions(self) -> list[ToolAction]:
+        if self.tool_name == "batch":
+            return [ToolAction.model_validate(item) for item in self.arguments["actions"]]
+        return [self]
