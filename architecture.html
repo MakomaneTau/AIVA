@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Follow a request through the voice CLI, backend, model, and speaker.">
+  <meta name="theme-color" content="#101d32">
+  <title>Architecture · AIVA Documentation</title>
+  <link rel="icon" href="assets/aiva-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
+    <div class="header-tools">
+      <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar"><details id="navigation" open><summary>Browse documentation</summary>
+      <nav aria-label="Documentation"><section><h2>Overview</h2><ul><li><a href="index.html">Milestone overview</a></li></ul></section><section><h2>Use AIVA</h2><ul><li><a href="setup.html">Setup and first run</a></li><li><a href="voice.html">Voice and conversation</a></li><li><a href="tools.html">Tools and approvals</a></li></ul></section><section><h2>Under the hood</h2><ul><li><a href="architecture.html" aria-current="page">Architecture</a></li><li><a href="data.html">Data and memory</a></li><li><a href="api.html">API reference</a></li></ul></section><section><h2>Project record</h2><ul><li><a href="testing.html">Testing and validation</a></li><li><a href="history.html">Development history</a></li><li><a href="reference.html">Repository guide</a></li><li><a href="roadmap.html">Roadmap</a></li></ul></section></nav>
+    </details></aside>
+    <main id="main" tabindex="-1">
+      <section class="page-head ">
+        <div class="eyebrow">MILESTONE 1</div>
+        <h1>Architecture</h1><p>Follow a request through the voice CLI, backend, model, and speaker.</p>
+      </section>
+      <div class="body-layout">
+        <article class="prose"><h2 id="the-request-path">The request path</h2>
+<div class="flow" aria-label="Voice request flow"><ol><li><strong>Voice CLI</strong><span>Capture speech and transcribe it locally</span></li><li><strong>FastAPI</strong><span>Validate the request and open the chat stream</span></li><li><strong>Conversation service</strong><span>Load history and memory, choose the next step</span></li><li><strong>Ollama and tools</strong><span>Generate text or request a registered action</span></li><li><strong>Voice CLI and Piper</strong><span>Render events, settle approvals, and play speech</span></li></ol></div>
+<p>The CLI owns microphone input and speaker output. It sends transcribed text with an optional <code>session_id</code>. FastAPI validates the request with Pydantic and forwards it to <code>ConversationService</code>. The orchestrator handles recognized memory or history commands itself, or builds a request for Ollama. SQLite keeps the state needed across launches. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/voice_assistant.py">Voice CLI</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation.py">Conversation service</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/database/connection.py">Database</a>.</p>
+<h2 id="why-these-boundaries-exist">Why these boundaries exist</h2>
+<table>
+<thead>
+<tr>
+<th>Boundary</th>
+<th>Design reason</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>CLI and HTTP contracts</td>
+<td>The application can evolve from a voice CLI to desktop and mobile clients using the same backend behavior.</td>
+</tr>
+<tr>
+<td>Conversation service and Ollama adapter</td>
+<td>AIVA owns history, memory, tool decisions, and persistence. The adapter owns payload and streaming details for the configured model.</td>
+</tr>
+<tr>
+<td>Model and tool executor</td>
+<td>Ollama proposes structured function calls. Registered backend code validates arguments and applies the confirmation rule.</td>
+</tr>
+<tr>
+<td>SQLite and active-session pointer</td>
+<td>SQLite keeps conversations, messages, memories and approvals. The small CLI-side JSON file stores the current chat ID for recovery.</td>
+</tr>
+<tr>
+<td>SSE and speech playback</td>
+<td>Text and tools are visible as events while the request runs. Piper speaks after the CLI completes a chat stream, or during a separate approval prompt.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="three-paths-through-chat">Three paths through chat</h2>
+<ol>
+<li><strong>Recognized local command.</strong> Session-resume requests can return a different chat ID. History and explicit memory commands can answer directly from stored data without waiting for model inference.</li>
+<li><strong>Regular reply or read-only tools.</strong> The backend sends the system prompt, scoped context, user message, and tool schemas to Ollama. If the model requests read-only tools, the backend returns their structured results to Ollama within a five-iteration model loop.</li>
+<li><strong>Approval required.</strong> The backend creates a persisted approval and ends the chat’s action path. The client obtains a separate explicit decision. Only the decision route can run a protected action, and the result is written back to the original turn.</li>
+</ol>
+<p>The JSON and streaming endpoints use the same core services. JSON retains the user turn and final reply or approval. The streaming path additionally persists tool-call/result pairs for replay and can preserve a partial assistant reply with interruption metadata. The server closes the upstream generator when the HTTP connection ends. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation.py">JSON and stream behavior</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/api/routes.py">Disconnect handling</a>.</p>
+<h2 id="local-state-and-transport">Local state and transport</h2>
+<p><code>127.0.0.1:8000</code> serves the API and <code>localhost:11434</code> is the default Ollama address. The backend reads native Ollama JSON-line streaming responses and repackages them as Server-Sent Events. SSE is a one-way stream on the chat request. Approvals, history and memory use separate HTTP routes. The design document proposed WebSockets for future clients. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/ai/ollama.py">Ollama adapter</a> · <a href="api.html">API reference</a>.</p>
+<p>The local API currently has no client authentication. SQLite and the active-session file are stored on disk as ordinary local data. Keep this milestone on loopback. The published docs are static and contain no runtime database or audio files.</p>
+<nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="tools.html"><span>Previous</span>Tools and approvals</a><a rel="next" href="data.html"><span>Next</span>Data and memory</a></nav>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+        </article>
+        <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#the-request-path">The request path</a></li><li><a href="#why-these-boundaries-exist">Why these boundaries exist</a></li><li><a href="#three-paths-through-chat">Three paths through chat</a></li><li><a href="#local-state-and-transport">Local state and transport</a></li></ul></nav></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <form method="dialog" class="search-top"><h2 id="search-title">Search documentation</h2><button type="submit" aria-label="Close search">×</button></form>
+    <label class="visually-hidden" for="search-field">Search documentation</label>
+    <input id="search-field" type="search" placeholder="Search setup, memory, approvals…" autocomplete="off">
+    <p id="search-status" aria-live="polite"></p><ul id="search-results"></ul>
+  </dialog>
+</body>
+</html>

@@ -1,0 +1,131 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="What AIVA can do on the computer and how a protected action gets permission.">
+  <meta name="theme-color" content="#101d32">
+  <title>Tools and approvals · AIVA Documentation</title>
+  <link rel="icon" href="assets/aiva-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
+    <div class="header-tools">
+      <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar"><details id="navigation" open><summary>Browse documentation</summary>
+      <nav aria-label="Documentation"><section><h2>Overview</h2><ul><li><a href="index.html">Milestone overview</a></li></ul></section><section><h2>Use AIVA</h2><ul><li><a href="setup.html">Setup and first run</a></li><li><a href="voice.html">Voice and conversation</a></li><li><a href="tools.html" aria-current="page">Tools and approvals</a></li></ul></section><section><h2>Under the hood</h2><ul><li><a href="architecture.html">Architecture</a></li><li><a href="data.html">Data and memory</a></li><li><a href="api.html">API reference</a></li></ul></section><section><h2>Project record</h2><ul><li><a href="testing.html">Testing and validation</a></li><li><a href="history.html">Development history</a></li><li><a href="reference.html">Repository guide</a></li><li><a href="roadmap.html">Roadmap</a></li></ul></section></nav>
+    </details></aside>
+    <main id="main" tabindex="-1">
+      <section class="page-head ">
+        <div class="eyebrow">MILESTONE 1</div>
+        <h1>Tools and approvals</h1><p>What AIVA can do on the computer and how a protected action gets permission.</p>
+      </section>
+      <div class="body-layout">
+        <article class="prose"><h2 id="available-tools">Available tools</h2>
+<p>The backend registers 12 tools at startup. JSON Schema validates the model’s arguments. Read-only tools run automatically when chosen by the model. Action tools require a recorded approval.</p>
+<table>
+<thead>
+<tr>
+<th>Tool</th>
+<th>Main input</th>
+<th>Behavior and approval</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>get_current_datetime</code></td>
+<td>Empty object</td>
+<td>Reads local date, time, day and timezone.</td>
+</tr>
+<tr>
+<td><code>get_system_info</code></td>
+<td>Empty object</td>
+<td>Reads OS, CPU, memory and disk information.</td>
+</tr>
+<tr>
+<td><code>get_battery_status</code></td>
+<td>Empty object</td>
+<td>Reads charge and power state where available.</td>
+</tr>
+<tr>
+<td><code>list_directory</code></td>
+<td>Optional <code>path</code></td>
+<td>Lists a workspace directory. Defaults to <code>.</code>.</td>
+</tr>
+<tr>
+<td><code>search_files</code></td>
+<td><code>query</code></td>
+<td>Searches filenames in the workspace and returns up to 100 matches plus the total.</td>
+</tr>
+<tr>
+<td><code>read_text_file</code></td>
+<td><code>path</code></td>
+<td>Reads supported UTF-8 text up to 1,000,000 bytes.</td>
+</tr>
+<tr>
+<td><code>launch_application</code></td>
+<td><code>app_name</code></td>
+<td>Requires approval. Resolves and starts an allow-listed Windows application.</td>
+</tr>
+<tr>
+<td><code>create_folder</code></td>
+<td><code>path</code></td>
+<td>Requires approval. Creates a workspace directory, including missing parent directories.</td>
+</tr>
+<tr>
+<td><code>create_file</code></td>
+<td><code>path</code>, <code>content</code></td>
+<td>Requires approval. Writes a new supported text file and refuses overwrite.</td>
+</tr>
+<tr>
+<td><code>edit_file</code></td>
+<td><code>path</code>, <code>content</code></td>
+<td>Requires approval. Replaces the entire contents of one supported text file.</td>
+</tr>
+<tr>
+<td><code>move_file</code></td>
+<td><code>source</code>, <code>destination</code></td>
+<td>Requires approval. Moves an existing file within the workspace without replacing an existing destination.</td>
+</tr>
+<tr>
+<td><code>delete_file</code></td>
+<td><code>path</code></td>
+<td>Requires approval. Permanently removes one supported text file.</td>
+</tr>
+</tbody>
+</table>
+<p>The launcher supports <code>vscode</code>, <code>notepad</code>, <code>explorer</code>, <code>terminal</code>, <code>chrome</code>, and <code>edge</code> when installed and resolvable. Files are scoped to <code>AIVA/workspace/</code>. Workspace tools resolve relative paths, reject traversal and reject symbolic links or Windows junctions along the requested path. Creation and content edits use staged files. Edit and delete previews capture the target’s identity and content hash so changes can be detected before approval executes. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/tool_setup.py">Registry setup</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/file_system_tools.py">Files</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/application_tools.py">Launcher</a>.</p>
+<h2 id="how-an-approval-works">How an approval works</h2>
+<ol>
+<li>A model response proposes registered protected calls. The backend prepares the exact action details, saves the pending approval with the conversation turn, and returns it to the client. If several protected actions arrive together, the client gets a single ordered batch. A mixed protected and read-only model response asks for separate requests and runs none of those calls.</li>
+<li>The CLI prints the exact prompt and any full proposed contents for creates or edits. It speaks the prompt, then opens the microphone for a short decision. “I approve” and “no thank you” are supported complete phrases. Ambiguous speech or interrupted playback falls back to keyboard entry.</li>
+<li>Choose <code>a</code> to approve, <code>r</code> to reject, or <code>s</code> to skip. Saying “skip” or “later” also leaves the request pending. Review from the same active chat with “pending approvals.” Skip sends no decision to the backend. The five-minute approval window runs from creation.</li>
+<li>The decision endpoint claims a pending approved request in SQLite before running it. It rechecks the action details and records the result against the original turn. A repeated decision returns the recorded state and avoids replaying the action.</li>
+</ol>
+<p>Expiry is evaluated when an applicable request reaches the backend or a decision is submitted. Batch execution first checks every target, then rechecks each action before running it. A failure stops subsequent actions and earlier successful changes remain in place. A process interruption after claiming the record can leave <code>executing</code> with an unconfirmed outcome. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/approvals.py">Approval service</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/voice_assistant.py">Decision input and output</a>.</p>
+<h2 id="scope-of-computer-interaction">Scope of computer interaction</h2>
+<p>Milestone 1 can inspect basic system state, operate on supported workspace files, and launch allow-listed apps with permission. The model reaches those capabilities through registered backend functions. General desktop interaction such as clicking, typing in other applications, or browsing through a GUI remains future work. The design calls for narrow, typed capabilities with explicit permission at the backend boundary.</p>
+<nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="voice.html"><span>Previous</span>Voice and conversation</a><a rel="next" href="architecture.html"><span>Next</span>Architecture</a></nav>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+        </article>
+        <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#available-tools">Available tools</a></li><li><a href="#how-an-approval-works">How an approval works</a></li><li><a href="#scope-of-computer-interaction">Scope of computer interaction</a></li></ul></nav></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <form method="dialog" class="search-top"><h2 id="search-title">Search documentation</h2><button type="submit" aria-label="Close search">×</button></form>
+    <label class="visually-hidden" for="search-field">Search documentation</label>
+    <input id="search-field" type="search" placeholder="Search setup, memory, approvals…" autocomplete="off">
+    <p id="search-status" aria-live="polite"></p><ul id="search-results"></ul>
+  </dialog>
+</body>
+</html>

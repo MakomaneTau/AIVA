@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Carry the design forward from the local prototype to desktop, mobile, and optional integrations.">
+  <meta name="theme-color" content="#101d32">
+  <title>Roadmap · AIVA Documentation</title>
+  <link rel="icon" href="assets/aiva-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
+    <div class="header-tools">
+      <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar"><details id="navigation" open><summary>Browse documentation</summary>
+      <nav aria-label="Documentation"><section><h2>Overview</h2><ul><li><a href="index.html">Milestone overview</a></li></ul></section><section><h2>Use AIVA</h2><ul><li><a href="setup.html">Setup and first run</a></li><li><a href="voice.html">Voice and conversation</a></li><li><a href="tools.html">Tools and approvals</a></li></ul></section><section><h2>Under the hood</h2><ul><li><a href="architecture.html">Architecture</a></li><li><a href="data.html">Data and memory</a></li><li><a href="api.html">API reference</a></li></ul></section><section><h2>Project record</h2><ul><li><a href="testing.html">Testing and validation</a></li><li><a href="history.html">Development history</a></li><li><a href="reference.html">Repository guide</a></li><li><a href="roadmap.html" aria-current="page">Roadmap</a></li></ul></section></nav>
+    </details></aside>
+    <main id="main" tabindex="-1">
+      <section class="page-head ">
+        <div class="eyebrow">MILESTONE 1</div>
+        <h1>Roadmap</h1><p>Carry the design forward from the local prototype to desktop, mobile, and optional integrations.</p>
+      </section>
+      <div class="body-layout">
+        <article class="prose"><h2 id="where-milestone-1-ends">Where Milestone 1 ends</h2>
+<p>The original design used eight phases and described the first prototype as FastAPI, Ollama, and SQLite. This snapshot includes the main implementation work from phases one through four: backend chat, push-to-talk, persistent memory, and a first set of approval-gated tools. It still runs as a single-user CLI and local backend.</p>
+<table>
+<thead>
+<tr>
+<th>Original design area</th>
+<th>Status at this snapshot</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1. Core backend</td>
+<td>REST, SSE, Ollama adapter, SQLite and conversation history are implemented.</td>
+</tr>
+<tr>
+<td>2. Voice foundation</td>
+<td>English push-to-talk, automatic utterance end, Piper playback and Windows keyboard stop are implemented. Hardware validation remains a manual step.</td>
+</tr>
+<tr>
+<td>3. Memory</td>
+<td>Explicit memory management and ranked retrieval are implemented. A dedicated memory UI and broader controls remain future work.</td>
+</tr>
+<tr>
+<td>4. Controlled tools</td>
+<td>Twelve tools and persisted approvals are implemented. App actions extend to allow-listed launches and workspace operations.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="next-work-from-this-snapshot">Next work from this snapshot</h2>
+<p>The following near-term checks extend the design’s existing sequencing. They are proposed acceptance checks, with no committed delivery dates.</p>
+<table>
+<thead>
+<tr>
+<th>Priority</th>
+<th>Next step</th>
+<th>How to tell it works</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>First</td>
+<td>Stabilise and reproduce the local Windows setup. Document tested dependency versions and run the manual review on the target machine.</td>
+<td>From a clean checkout, a user can run chat, voice, resume, and single or grouped approval flows.</td>
+</tr>
+<tr>
+<td>Then</td>
+<td>Measure voice latency and decide how to support hands-free interruption. Evaluate echo handling before opening the microphone during playback.</td>
+<td>Users can reliably stop speech without AIVA reacting to its own output. Keep keyboard stop available throughout.</td>
+</tr>
+<tr>
+<td>Before network use</td>
+<td>Add authenticated client identity, revocable device access and encrypted transport for LAN/remote connections. Improve diagnostics and approval recovery behavior.</td>
+<td>An unpaired client cannot reach conversation data or approve actions. Genuine failures remain understandable and actionable.</td>
+</tr>
+<tr>
+<td>As specific needs arise</td>
+<td>Extend computer interaction with task-specific capabilities and deterministic restrictions.</td>
+<td>Each new action has a named scope, test coverage, and a clear approval boundary.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="planned-product-phases">Planned product phases</h2>
+<table>
+<thead>
+<tr>
+<th>Phase</th>
+<th>Planned scope</th>
+<th>Exit criteria</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>5. Windows desktop</td>
+<td>React and TypeScript in Tauri. Chat, history, memory, settings, permissions and diagnostics.</td>
+<td>A Windows user can complete the main workflows from a desktop interface.</td>
+</tr>
+<tr>
+<td>6. Mobile</td>
+<td>React Native and Expo for Android and iOS. Pair with a desktop-hosted backend on a trusted LAN, with text and voice controls and approval prompts.</td>
+<td>An authenticated paired device can chat and review approvals, and access can be revoked.</td>
+</tr>
+<tr>
+<td>7. Optional online services</td>
+<td>Web search, selected service integrations, and optional online model support.</td>
+<td>External data sharing is visible and integrations can be disabled.</td>
+</tr>
+<tr>
+<td>8. Advanced assistant</td>
+<td>Scheduling, reminders, richer memory, proactive workflows and additional tools. Optional wake word and private remote access are longer-term design directions.</td>
+<td>Each workflow comes with explicit controls, defined permissions, and tests.</td>
+</tr>
+</tbody>
+</table>
+<p>The roadmap derives from <strong>AIVA Software Design Document</strong>, version 1.0, dated 1 December 2026, especially sections 10–17. The <a href="history.html">development history</a> and <a href="reference.html">repository guide</a> establish the implementation baseline.</p>
+<nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="reference.html"><span>Previous</span>Repository guide</a></nav>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+        </article>
+        <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#where-milestone-1-ends">Where Milestone 1 ends</a></li><li><a href="#next-work-from-this-snapshot">Next work from this snapshot</a></li><li><a href="#planned-product-phases">Planned product phases</a></li></ul></nav></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <form method="dialog" class="search-top"><h2 id="search-title">Search documentation</h2><button type="submit" aria-label="Close search">×</button></form>
+    <label class="visually-hidden" for="search-field">Search documentation</label>
+    <input id="search-field" type="search" placeholder="Search setup, memory, approvals…" autocomplete="off">
+    <p id="search-status" aria-live="polite"></p><ul id="search-results"></ul>
+  </dialog>
+</body>
+</html>
