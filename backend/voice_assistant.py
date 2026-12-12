@@ -134,6 +134,11 @@ class AIVAVoiceAssistant:
         return self.stt.transcribe(audio).strip()
 
     def process_message(self, message):
+        if message.strip().casefold().rstrip(".!?") in ("pending approvals", "review pending approvals"):
+            answer = self._review_pending()
+            if answer:
+                print(f"AIVA: {answer}")
+            return answer
         try:
             try:
                 return self._stream_message(message)
@@ -242,6 +247,25 @@ class AIVAVoiceAssistant:
             return None
         return "".join(answer_parts)
 
+    def _review_pending(self):
+        if not self.session_id:
+            return "There is no active conversation."
+        url = f"{API_URL}/api/conversations/{self.session_id}/approvals/pending"
+        try:
+            response = httpx.get(url, timeout=10)
+            response.raise_for_status()
+            pending = [ToolApproval.model_validate(item) for item in response.json()]
+            if any(item.session_id != self.session_id or item.status != "pending" for item in pending):
+                raise ValueError("Unexpected pending approval.")
+        except (httpx.HTTPError, ValueError, TypeError) as error:
+            print(error)
+            return "I couldn't retrieve pending approvals."
+        if not pending:
+            return "There are no pending approvals in this conversation."
+        for number, approval in enumerate(pending, 1):
+            print(f"Request {number} of {len(pending)}. Expires at {approval.expires_at.astimezone():%H:%M:%S}.")
+            self._decide_approval(approval)
+
     def _ask_approval(self, prompt: str) -> str | None:
         print(prompt, flush=True)
         if self.speak(f"{prompt} Say I approve, or no thank you."):
@@ -258,26 +282,32 @@ class AIVAVoiceAssistant:
                     return "approve"
                 if words in ("no", "no thank you", "no thanks", "reject", "i reject", "cancel"):
                     return "reject"
+                if words in ("skip", "later"):
+                    return None
                 print("I couldn't confirm your decision. Please use the keyboard.")
 
-        choices = {"a": "approve", "approve": "approve", "r": "reject", "reject": "reject"}
+        choices = {"a": "approve", "approve": "approve", "yes": "approve",
+                   "r": "reject", "reject": "reject", "no": "reject"}
         while True:
             try:
-                choice = input(f"{prompt} [a]pprove / [r]eject: ").strip().casefold()
+                choice = input(f"{prompt} [a]pprove / [r]eject / [s]kip: ").strip().casefold()
             except EOFError:
-                print("Approval is still pending.")
+                return None
+            if choice in ("s", "skip", "later"):
                 return None
             if choice in choices:
                 return choices[choice]
-            print("Enter a to approve or r to reject.")
+            print("Enter a to approve, r to reject, or s to skip.")
 
     def _decide_approval(self, approval: ToolApproval):
-        if approval.tool_name == "create_file":
-            print("Proposed file contents:")
-            for line in approval.arguments["content"].split("\n"):
-                print("|", "".join(c if c.isprintable() or c == "\t" else ascii(c)[1:-1] for c in line))
+        for action in approval.actions():
+            if action.tool_name in ("create_file", "edit_file"):
+                print(f"Proposed contents for {action.arguments['path']}:")
+                for line in action.arguments["content"].split("\n"):
+                    print("|", "".join(c if c.isprintable() or c == "\t" else ascii(c)[1:-1] for c in line))
         decision = self._ask_approval(approval.action_details["prompt"])
         if decision is None:
+            print("Approval is still pending.")
             return
 
         url = f"{API_URL}/api/conversations/{approval.session_id}/approvals/{approval.approval_id}/decision"
@@ -297,12 +327,28 @@ class AIVAVoiceAssistant:
             return
 
         print(f"{recorded.tool_name} [{recorded.status}]")
+        if recorded.tool_name == "batch" and recorded.result:
+            lines = []
+            for number, result in enumerate(recorded.result["result"], 1):
+                if result.get("skipped"):
+                    status = "skipped"
+                elif result["success"]:
+                    status = "succeeded"
+                else:
+                    status = "failed. " + result["error"]
+                lines.append(f"Action {number}, {result['tool'].replace('_', ' ')}, {status}.")
+            outcome = " ".join(lines)
+            print(outcome)
+            self.speak(outcome)
+            return
         match recorded.status:
             case "succeeded":
                 if recorded.result is not None:
                     print(json.dumps(recorded.result.get("result"), ensure_ascii=False))
                 outcome = {
                     "create_file": "I created the file.",
+                    "edit_file": "I updated the file.",
+                    "delete_file": "I deleted the file.",
                     "create_folder": "I created the folder.",
                     "move_file": "I moved the file.",
                     "launch_application": "I launched the application.",
@@ -354,6 +400,7 @@ class AIVAVoiceAssistant:
         print("================================")
         print("Press ENTER to speak.")
         print("For approvals, say 'I approve' or 'no thank you' after the prompt.")
+        print("Say 'skip' to decide later. Say or type 'pending approvals' to review this chat's requests.")
         print("Press Esc during the approval prompt to switch to typing.")
         print("Press Ctrl+C to quit AIVA.")
         print("Say 'new conversation' to start fresh.")
@@ -365,11 +412,12 @@ class AIVAVoiceAssistant:
         try:
             while True:
 
-                input("Press ENTER when you're ready...")
-
-                print("\nAIVA is listening...")
-
-                user_message = self.listen()
+                typed = input("Press ENTER when you're ready...").strip()
+                if typed.casefold() in ("pending approvals", "review pending approvals"):
+                    user_message = typed
+                else:
+                    print("\nAIVA is listening...")
+                    user_message = self.listen()
 
                 if not user_message:
                     print("I couldn't understand that. Try again.")
