@@ -1,0 +1,395 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Find the purpose of every tracked source, test, configuration, and voice asset.">
+  <meta name="theme-color" content="#101d32">
+  <title>Repository guide · AIVA Documentation</title>
+  <link rel="icon" href="assets/aiva-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
+    <div class="header-tools">
+      <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar"><details id="navigation" open><summary>Browse documentation</summary>
+      <nav aria-label="Documentation"><section><h2>Overview</h2><ul><li><a href="index.html">Milestone overview</a></li></ul></section><section><h2>Use AIVA</h2><ul><li><a href="setup.html">Setup and first run</a></li><li><a href="voice.html">Voice and conversation</a></li><li><a href="tools.html">Tools and approvals</a></li></ul></section><section><h2>Under the hood</h2><ul><li><a href="architecture.html">Architecture</a></li><li><a href="data.html">Data and memory</a></li><li><a href="api.html">API reference</a></li></ul></section><section><h2>Project record</h2><ul><li><a href="testing.html">Testing and validation</a></li><li><a href="history.html">Development history</a></li><li><a href="reference.html" aria-current="page">Repository guide</a></li><li><a href="roadmap.html">Roadmap</a></li></ul></section></nav>
+    </details></aside>
+    <main id="main" tabindex="-1">
+      <section class="page-head ">
+        <div class="eyebrow">MILESTONE 1</div>
+        <h1>Repository guide</h1><p>Find the purpose of every tracked source, test, configuration, and voice asset.</p>
+      </section>
+      <div class="body-layout">
+        <article class="prose"><h2 id="project-and-runtime-entry-points">Project and runtime entry points</h2>
+<p>Paths link to the exact Milestone 1 snapshot. Binary assets are described here and remain in the source repository.</p>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/.gitignore"><code>.gitignore</code></a></td>
+<td>Ignores the root workspace and pytest cache.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/.vscode/settings.json"><code>.vscode/settings.json</code></a></td>
+<td>Enables Python environment-file loading in the VS Code terminal.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/README.md"><code>README.md</code></a></td>
+<td>States the hybrid, local-first assistant project goal.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/.gitignore"><code>backend/.gitignore</code></a></td>
+<td>Ignores the venv, Python caches, <code>.env</code>, database, workspace and local voice artifacts.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/package.json"><code>backend/package.json</code></a></td>
+<td>Wraps development server, Windows testing and voice CLI commands in npm scripts.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/requirements.txt"><code>backend/requirements.txt</code></a></td>
+<td>Lists Python API, tool, inference, audio and test dependencies.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/voice_assistant.py"><code>backend/voice_assistant.py</code></a></td>
+<td>Main voice client with session recovery, SSE handling, approval UX and playback control.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/test_voice.py"><code>backend/test_voice.py</code></a></td>
+<td>Standalone five-second recording and Whisper transcription check.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/test_tts.py"><code>backend/test_tts.py</code></a></td>
+<td>Standalone Piper synthesis and playback check.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/aiva_test.wav"><code>backend/aiva_test.wav</code></a></td>
+<td>Tracked WAV sample. The application does not read it as part of the normal voice loop.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/en_GB-southern_english_female-low.onnx"><code>backend/en_GB-southern_english_female-low.onnx</code></a></td>
+<td>Tracked ONNX model for the default Piper voice.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/en_GB-southern_english_female-low.onnx.json"><code>backend/en_GB-southern_english_female-low.onnx.json</code></a></td>
+<td>Piper voice configuration for the tracked ONNX model.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="api-data-and-orchestration">API, data and orchestration</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/__init__.py"><code>backend/app/__init__.py</code></a></td>
+<td>Marks the backend application package.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/main.py"><code>backend/app/main.py</code></a></td>
+<td>Creates FastAPI, mounts the router and initialises SQLite on startup.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/api/routes.py"><code>backend/app/api/routes.py</code></a></td>
+<td>Exposes API routes and handles SSE transport, including stream cleanup on disconnect.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/core/config.py"><code>backend/app/core/config.py</code></a></td>
+<td>Loads environment variables and derives model, database and context settings.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/core/system_prompt.py"><code>backend/app/core/system_prompt.py</code></a></td>
+<td>Sets assistant identity, memory cues and model-facing tool behavior.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/database/connection.py"><code>backend/app/database/connection.py</code></a></td>
+<td>Manages SQLite transactions, initial schema, legacy columns and message encoding.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/approval.py"><code>backend/app/schemas/approval.py</code></a></td>
+<td>Defines action details, allowed decisions, approval states and grouped actions.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/chat.py"><code>backend/app/schemas/chat.py</code></a></td>
+<td>Defines request validation and JSON chat response fields.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/memory.py"><code>backend/app/schemas/memory.py</code></a></td>
+<td>Defines memory create and update inputs.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation.py"><code>backend/app/services/conversation.py</code></a></td>
+<td>Coordinates chat, context, Ollama, tool loops, approvals, history and SSE events.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation_history.py"><code>backend/app/services/conversation_history.py</code></a></td>
+<td>Implements conversation commands, topic search, resumption and excerpt selection.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/retrieval.py"><code>backend/app/services/retrieval.py</code></a></td>
+<td>Normalizes useful search terms for memory and history relevance.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/ai/context_window.py"><code>backend/app/services/ai/context_window.py</code></a></td>
+<td>Estimates context cost and fits recent turns, tool results and references within the model budget.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/ai/ollama.py"><code>backend/app/services/ai/ollama.py</code></a></td>
+<td>Adapts JSON and incremental Ollama <code>/api/chat</code> messages.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/ai/tool_schema.py"><code>backend/app/services/ai/tool_schema.py</code></a></td>
+<td>Converts registry metadata into native Ollama function schemas.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/memory/__init__.py"><code>backend/app/services/memory/__init__.py</code></a></td>
+<td>Marks the memory package.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/memory/memory_commands.py"><code>backend/app/services/memory/memory_commands.py</code></a></td>
+<td>Recognizes explicit save, list and forget phrases without a model round trip.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/memory/memory_service.py"><code>backend/app/services/memory/memory_service.py</code></a></td>
+<td>Stores, ranks, updates and removes explicit memories.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="tool-and-voice-services">Tool and voice services</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/__init__.py"><code>backend/app/services/tools/__init__.py</code></a></td>
+<td>Exposes the base tool, registry and executor imports.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/base.py"><code>backend/app/services/tools/base.py</code></a></td>
+<td>Defines the contract for metadata, optional approval details and execution.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/registry.py"><code>backend/app/services/tools/registry.py</code></a></td>
+<td>Registers named tools and supplies independent schema copies.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/validator.py"><code>backend/app/services/tools/validator.py</code></a></td>
+<td>Validates tool input against JSON Schema Draft 2020-12.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/executor.py"><code>backend/app/services/tools/executor.py</code></a></td>
+<td>Resolves tools, validates inputs, enforces confirmation and returns structured successes or failures.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/tool_setup.py"><code>backend/app/services/tools/tool_setup.py</code></a></td>
+<td>Registers the twelve built-in tools.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/system_tools.py"><code>backend/app/services/tools/system_tools.py</code></a></td>
+<td>Implements local date and time, system information and battery status.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/application_tools.py"><code>backend/app/services/tools/application_tools.py</code></a></td>
+<td>Resolves allow-listed Windows applications and launches approved requests.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/file_system_tools.py"><code>backend/app/services/tools/file_system_tools.py</code></a></td>
+<td>Handles scoped paths, file reads and approved workspace changes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/approvals.py"><code>backend/app/services/tools/approvals.py</code></a></td>
+<td>Persists, expires, groups, claims and executes approval records.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/__init__.py"><code>backend/app/services/voice/__init__.py</code></a></td>
+<td>Marks the voice service package.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/speech_to_text.py"><code>backend/app/services/voice/speech_to_text.py</code></a></td>
+<td>Buffers microphone audio and transcribes it with Faster Whisper.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/voice_activity.py"><code>backend/app/services/voice/voice_activity.py</code></a></td>
+<td>Uses Silero VAD to identify when an utterance starts and ends.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/text_to_speech.py"><code>backend/app/services/voice/text_to_speech.py</code></a></td>
+<td>Cleans speech text, runs Piper and plays audio with a cancellable output stream.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="automated-tests">Automated tests</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_api.py"><code>backend/tests/test_api.py</code></a></td>
+<td>Covers HTTP root, health, request validation and chat response wiring.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_application_tools.py"><code>backend/tests/test_application_tools.py</code></a></td>
+<td>Checks Windows app lookup, allow-list and launcher behavior with substitutes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_conversation_context.py"><code>backend/tests/test_conversation_context.py</code></a></td>
+<td>Exercises context budgets, recent turns and relevant past excerpts.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_conversation_tools.py"><code>backend/tests/test_conversation_tools.py</code></a></td>
+<td>Checks orchestration for tool calls and follow-up model replies.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_file_system_tools.py"><code>backend/tests/test_file_system_tools.py</code></a></td>
+<td>Covers scoped path resolution and file tool behavior in temporary workspaces.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_memory_commands.py"><code>backend/tests/test_memory_commands.py</code></a></td>
+<td>Covers explicit save, list and forget behavior, including ambiguity.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_memory_retrieval.py"><code>backend/tests/test_memory_retrieval.py</code></a></td>
+<td>Checks lexical relevance, ranking and follow-up context for memories.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_message_history.py"><code>backend/tests/test_message_history.py</code></a></td>
+<td>Checks metadata persistence and saved message handling.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_ollama_tools.py"><code>backend/tests/test_ollama_tools.py</code></a></td>
+<td>Checks Ollama tool payloads, response fragments and error behavior.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_previous_prompts.py"><code>backend/tests/test_previous_prompts.py</code></a></td>
+<td>Covers previous prompts, conversation title reading and topic recall.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_system_tools.py"><code>backend/tests/test_system_tools.py</code></a></td>
+<td>Checks time, host information and battery response shapes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_tool_schema.py"><code>backend/tests/test_tool_schema.py</code></a></td>
+<td>Checks native function schema conversion and isolation.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_tool_setup.py"><code>backend/tests/test_tool_setup.py</code></a></td>
+<td>Checks built-in registration and executor setup.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_tool_validator.py"><code>backend/tests/test_tool_validator.py</code></a></td>
+<td>Checks JSON Schema input validation and error cases.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_tools.py"><code>backend/tests/test_tools.py</code></a></td>
+<td>Covers base registry and executor behavior, including confirmation gates.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_voice_activity.py"><code>backend/tests/test_voice_activity.py</code></a></td>
+<td>Checks speech segmentation and voice input behavior with substituted audio/model components.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_voice_conversations.py"><code>backend/tests/test_voice_conversations.py</code></a></td>
+<td>Covers persisted sessions and voice conversation behavior.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/test_voice_playback.py"><code>backend/tests/test_voice_playback.py</code></a></td>
+<td>Exercises CLI playback interruption and audio error handling.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="conversation-and-tools-integration-tests">Conversation and tools integration tests</h2>
+<table>
+<thead>
+<tr>
+<th>File</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/__init__.py"><code>backend/tests/conversation_tools_e2e/__init__.py</code></a></td>
+<td>Marks the integration test package.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/conftest.py"><code>backend/tests/conversation_tools_e2e/conftest.py</code></a></td>
+<td>Provides isolated database setup, API client, and model fixtures.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/helpers.py"><code>backend/tests/conversation_tools_e2e/helpers.py</code></a></td>
+<td>Provides test helpers for creating simulated replies and tool calls.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_approval_workflows.py"><code>backend/tests/conversation_tools_e2e/test_approval_workflows.py</code></a></td>
+<td>Covers batch actions, deferred decisions and recorded outcomes.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_confirmation.py"><code>backend/tests/conversation_tools_e2e/test_confirmation.py</code></a></td>
+<td>Covers protected tool requests, rejection, expiry and the decision flow.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_iteration_limit.py"><code>backend/tests/conversation_tools_e2e/test_iteration_limit.py</code></a></td>
+<td>Checks the bounded tool/model loop.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_json_string_arguments.py"><code>backend/tests/conversation_tools_e2e/test_json_string_arguments.py</code></a></td>
+<td>Checks valid JSON-string tool arguments.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_malformed_arguments.py"><code>backend/tests/conversation_tools_e2e/test_malformed_arguments.py</code></a></td>
+<td>Checks failure handling for malformed tool arguments.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_normal_response.py"><code>backend/tests/conversation_tools_e2e/test_normal_response.py</code></a></td>
+<td>Checks an ordinary chat reply with no tools.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_streaming.py"><code>backend/tests/conversation_tools_e2e/test_streaming.py</code></a></td>
+<td>Checks SSE sequencing, streamed tools, errors and persistence.</td>
+</tr>
+<tr>
+<td><a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/tests/conversation_tools_e2e/test_tool_execution.py"><code>backend/tests/conversation_tools_e2e/test_tool_execution.py</code></a></td>
+<td>Checks execution and the tool result passed back to the model.</td>
+</tr>
+</tbody>
+</table>
+<nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="history.html"><span>Previous</span>Development history</a><a rel="next" href="roadmap.html"><span>Next</span>Roadmap</a></nav>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+        </article>
+        <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#project-and-runtime-entry-points">Project and runtime entry points</a></li><li><a href="#api-data-and-orchestration">API, data and orchestration</a></li><li><a href="#tool-and-voice-services">Tool and voice services</a></li><li><a href="#automated-tests">Automated tests</a></li><li><a href="#conversation-and-tools-integration-tests">Conversation and tools integration tests</a></li></ul></nav></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <form method="dialog" class="search-top"><h2 id="search-title">Search documentation</h2><button type="submit" aria-label="Close search">×</button></form>
+    <label class="visually-hidden" for="search-field">Search documentation</label>
+    <input id="search-field" type="search" placeholder="Search setup, memory, approvals…" autocomplete="off">
+    <p id="search-status" aria-live="polite"></p><ul id="search-results"></ul>
+  </dialog>
+</body>
+</html>

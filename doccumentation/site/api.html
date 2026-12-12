@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="HTTP routes, request shapes, and the stream events used by the voice client.">
+  <meta name="theme-color" content="#101d32">
+  <title>API reference · AIVA Documentation</title>
+  <link rel="icon" href="assets/aiva-icon.png">
+  <link rel="stylesheet" href="assets/site.css">
+  <script src="assets/search-index.js" defer></script>
+  <script src="assets/site.js" defer></script>
+</head>
+<body>
+  <a class="skip-link" href="#main">Skip to content</a>
+  <header class="masthead">
+    <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
+    <div class="header-tools">
+      <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+    </div>
+  </header>
+  <div class="layout">
+    <aside class="sidebar"><details id="navigation" open><summary>Browse documentation</summary>
+      <nav aria-label="Documentation"><section><h2>Overview</h2><ul><li><a href="index.html">Milestone overview</a></li></ul></section><section><h2>Use AIVA</h2><ul><li><a href="setup.html">Setup and first run</a></li><li><a href="voice.html">Voice and conversation</a></li><li><a href="tools.html">Tools and approvals</a></li></ul></section><section><h2>Under the hood</h2><ul><li><a href="architecture.html">Architecture</a></li><li><a href="data.html">Data and memory</a></li><li><a href="api.html" aria-current="page">API reference</a></li></ul></section><section><h2>Project record</h2><ul><li><a href="testing.html">Testing and validation</a></li><li><a href="history.html">Development history</a></li><li><a href="reference.html">Repository guide</a></li><li><a href="roadmap.html">Roadmap</a></li></ul></section></nav>
+    </details></aside>
+    <main id="main" tabindex="-1">
+      <section class="page-head ">
+        <div class="eyebrow">MILESTONE 1</div>
+        <h1>API reference</h1><p>HTTP routes, request shapes, and the stream events used by the voice client.</p>
+      </section>
+      <div class="body-layout">
+        <article class="prose"><h2 id="http-routes">HTTP routes</h2>
+<p>The local API base is <code>http://127.0.0.1:8000</code>. Open <code>/docs</code> or <code>/openapi.json</code> on the running backend for the interactive or machine-readable contract. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/api/routes.py">FastAPI routes</a>.</p>
+<table>
+<thead>
+<tr>
+<th>Method</th>
+<th>Path</th>
+<th>Purpose</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>GET</code></td>
+<td><code>/</code></td>
+<td>Welcome response and API process status.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/health</code></td>
+<td>Reports API process health.</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/chat</code></td>
+<td>Accepts a chat turn and returns a JSON result with an optional approval.</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/chat/stream</code></td>
+<td>Accepts the same request and streams SSE frames.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/conversations</code></td>
+<td>Lists sessions ordered by last update.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/conversations/{session_id}</code></td>
+<td>Returns a <code>conversation</code> object and ordered <code>messages</code>.</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/conversations/{session_id}</code></td>
+<td>Deletes one conversation and its message and approval records.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/conversations/{session_id}/approvals/pending</code></td>
+<td>Lists current pending approvals for a conversation.</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/conversations/{session_id}/approvals/{approval_id}/decision</code></td>
+<td>Accepts <code>{&quot;decision&quot;:&quot;approve&quot;}</code> or <code>{&quot;decision&quot;:&quot;reject&quot;}</code> and returns the recorded approval object.</td>
+</tr>
+<tr>
+<td><code>POST</code></td>
+<td><code>/api/memories</code></td>
+<td>Saves a memory from <code>content</code> and optional <code>category</code>.</td>
+</tr>
+<tr>
+<td><code>GET</code></td>
+<td><code>/api/memories</code></td>
+<td>Lists memories by last update.</td>
+</tr>
+<tr>
+<td><code>PUT</code></td>
+<td><code>/api/memories/{memory_id}</code></td>
+<td>Replaces the content and category of one memory.</td>
+</tr>
+<tr>
+<td><code>DELETE</code></td>
+<td><code>/api/memories/{memory_id}</code></td>
+<td>Deletes one saved memory by ID.</td>
+</tr>
+</tbody>
+</table>
+<h2 id="json-chat">JSON chat</h2>
+<p><code>message</code> accepts 1 to 10,000 characters. A normal new turn starts with <code>session_id: null</code> or an omitted field. Subsequent turns pass the returned session ID. Memory API inputs accept 1 to 2,000 characters for <code>content</code> and up to 50 for <code>category</code>, which defaults to <code>general</code>. The service rejects blank trimmed content. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/chat.py">Chat schema</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/memory.py">Memory schema</a>.</p>
+<pre><code class="language-json">{
+  &quot;message&quot;: &quot;What time is it?&quot;,
+  &quot;session_id&quot;: null
+}
+</code></pre>
+<p>An illustrative ordinary response follows. A protected request includes an <code>approval</code> object carrying fields such as <code>approval_id</code>, <code>session_id</code>, <code>tool_name</code>, <code>arguments</code>, <code>action_details</code>, <code>created_at</code>, <code>expires_at</code>, <code>status</code>, <code>decision</code>, <code>decided_at</code>, and <code>result</code>. A <code>batch</code> approval places the ordered actions under <code>arguments.actions</code>. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/schemas/approval.py">Approval schema</a>.</p>
+<pre><code class="language-json">{
+  &quot;session_id&quot;: &quot;example-session-id&quot;,
+  &quot;response&quot;: &quot;It is 16:30 on your computer.&quot;,
+  &quot;provider&quot;: &quot;ollama&quot;,
+  &quot;model&quot;: &quot;gemma4:e2b&quot;
+}
+</code></pre>
+<h2 id="server-sent-events">Server-Sent Events</h2>
+<p>The response content type is <code>text/event-stream</code>. Each event is a JSON object in a <code>data:</code> frame followed by a blank line. Because chat streaming uses <code>POST</code> with a JSON body, use a streaming HTTP request with an SSE parser. Browser <code>EventSource</code> performs a <code>GET</code> and cannot submit this chat body.</p>
+<table>
+<thead>
+<tr>
+<th><code>type</code></th>
+<th>Fields and meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>session</code></td>
+<td><code>session_id</code> identifies the active conversation. It may be null in a continuation edge case without an active chat.</td>
+</tr>
+<tr>
+<td><code>token</code></td>
+<td><code>content</code> is incremental assistant text.</td>
+</tr>
+<tr>
+<td><code>tool_request</code></td>
+<td><code>tool_call_id</code>, <code>tool_name</code>, and <code>arguments</code> announce a tool call on the regular or mixed-tool stream path.</td>
+</tr>
+<tr>
+<td><code>tool_status</code></td>
+<td>Correlated tool state, emitted as <code>running</code> for an executing read-only tool.</td>
+</tr>
+<tr>
+<td><code>tool_result</code></td>
+<td>Correlated <code>status</code> and structured <code>result</code>. Status can be <code>completed</code>, <code>failed</code>, <code>confirmation_required</code>, or <code>skipped</code>.</td>
+</tr>
+<tr>
+<td><code>tool.approval_required</code></td>
+<td>A pending approval object. Ask for a decision separately after the stream completes.</td>
+</tr>
+<tr>
+<td><code>done</code></td>
+<td>Successful end of stream.</td>
+</tr>
+<tr>
+<td><code>error</code></td>
+<td>Terminal failure with <code>message</code> after the stream has started.</td>
+</tr>
+</tbody>
+</table>
+<p>An unknown conversation ID on a normal chat turn is rejected with HTTP <code>404</code>. Request-schema validation errors are HTTP <code>422</code>. A JSON chat returns <code>504</code> on an Ollama timeout and <code>503</code> on connection or provider-processing errors. After SSE headers are sent, processing failures arrive as <code>error</code> events. A client should handle an early HTTP error and an in-stream error independently. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation.py">Streaming implementation</a>.</p>
+<nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="data.html"><span>Previous</span>Data and memory</a><a rel="next" href="testing.html"><span>Next</span>Testing and validation</a></nav>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+        </article>
+        <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#http-routes">HTTP routes</a></li><li><a href="#json-chat">JSON chat</a></li><li><a href="#server-sent-events">Server-Sent Events</a></li></ul></nav></aside>
+      </div>
+    </main>
+  </div>
+  <dialog id="search-dialog" aria-labelledby="search-title">
+    <form method="dialog" class="search-top"><h2 id="search-title">Search documentation</h2><button type="submit" aria-label="Close search">×</button></form>
+    <label class="visually-hidden" for="search-field">Search documentation</label>
+    <input id="search-field" type="search" placeholder="Search setup, memory, approvals…" autocomplete="off">
+    <p id="search-status" aria-live="polite"></p><ul id="search-results"></ul>
+  </dialog>
+</body>
+</html>
