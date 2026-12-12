@@ -1,3 +1,4 @@
+import hashlib
 import os
 import shutil
 from pathlib import Path
@@ -53,8 +54,8 @@ def resolve_workspace_path(relative_path: str) -> Path:
 
         candidate = candidate / part
 
-        if candidate.is_symlink():
-            raise ValueError("Symbolic links are not allowed.")
+        if candidate.is_symlink() or (hasattr(candidate, "is_junction") and candidate.is_junction()):
+            raise ValueError("Symbolic links and junctions are not allowed.")
 
     target = candidate.resolve()
 
@@ -195,6 +196,87 @@ class ReadTextFileTool(BaseTool):
         }
 
 
+def encode_text(content: str) -> bytes:
+    data = content.encode("utf-8")
+    if len(data) > MAX_FILE_SIZE:
+        raise ValueError("File exceeds the 1 MB size limit.")
+    return data
+
+
+def existing_text_file(relative_path: str) -> tuple[Path, dict[str, str]]:
+    path = resolve_workspace_path(relative_path)
+    if not path.is_file() or path.suffix.lower() not in ALLOWED_TEXT_EXTENSIONS:
+        raise ValueError("Choose an existing supported text file.")
+    with path.open("rb") as source:
+        info = os.fstat(source.fileno())
+        data = source.read(MAX_FILE_SIZE + 1)
+    if len(data) > MAX_FILE_SIZE:
+        raise ValueError("File exceeds the 1 MB size limit.")
+    data.decode("utf-8")
+    return path, {
+        "workspace": str(WORKSPACE.resolve()),
+        "path": str(path),
+        "file_id": f"{info.st_dev}:{info.st_ino}:{info.st_mtime_ns}",
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+
+
+class EditFileTool(BaseTool):
+    name = "edit_file"
+    description = (
+        "Replace the entire contents of an existing workspace text file after approval. "
+        "Read it first and supply the complete revised text, including unchanged sections."
+    )
+    requires_confirmation = True
+    input_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string", "minLength": 1},
+            "content": {"type": "string"},
+        },
+        "required": ["path", "content"],
+        "additionalProperties": False,
+    }
+
+    def approval_details(self, arguments):
+        path, details = existing_text_file(arguments["path"])
+        data = encode_text(arguments["content"])
+        return details | {"prompt": f'Replace all contents of "{path}" with {len(data)} bytes?'}
+
+    def execute(self, arguments):
+        path, original = existing_text_file(arguments["path"])
+        data = encode_text(arguments["content"])
+        with TemporaryDirectory(dir=path.parent) as staging:
+            draft = Path(staging) / "content"
+            draft.write_bytes(data)
+            shutil.copymode(path, draft)
+            if existing_text_file(arguments["path"])[1] != original:
+                raise ValueError("The file changed while preparing the edit.")
+            draft.replace(path)
+        return {"status": "edited", "path": str(path.relative_to(WORKSPACE.resolve())), "size_bytes": len(data)}
+
+
+class DeleteFileTool(BaseTool):
+    name = "delete_file"
+    description = "Permanently delete one existing workspace text file after approval. No directories or wildcards."
+    requires_confirmation = True
+    input_schema = {
+        "type": "object",
+        "properties": {"path": {"type": "string", "minLength": 1}},
+        "required": ["path"],
+        "additionalProperties": False,
+    }
+
+    def approval_details(self, arguments):
+        path, details = existing_text_file(arguments["path"])
+        return details | {"prompt": f'Permanently delete the file "{path}"?'}
+
+    def execute(self, arguments):
+        path, _ = existing_text_file(arguments["path"])
+        path.unlink()
+        return {"status": "deleted", "path": str(path.relative_to(WORKSPACE.resolve()))}
+
+
 class CreateFileTool(BaseTool):
     name = "create_file"
     description = (
@@ -214,21 +296,18 @@ class CreateFileTool(BaseTool):
     }
 
     @staticmethod
-    def _target(arguments: dict[str, Any]) -> tuple[Path, bytes]:
+    def _target(arguments: dict[str, Any], planned_folders: tuple[Path, ...] = ()) -> tuple[Path, bytes]:
         path = resolve_workspace_path(arguments["path"])
         if path.suffix.lower() not in ALLOWED_TEXT_EXTENSIONS:
             raise ValueError("This file type is not supported.")
         if path.exists():
             raise ValueError("The destination already exists.")
-        if path.parent != WORKSPACE.resolve() and not path.parent.is_dir():
+        if path.parent != WORKSPACE.resolve() and not path.parent.is_dir() and path.parent not in planned_folders:
             raise ValueError("Destination directory does not exist.")
-        data = arguments["content"].encode("utf-8")
-        if len(data) > MAX_FILE_SIZE:
-            raise ValueError("File exceeds the 1 MB size limit.")
-        return path, data
+        return path, encode_text(arguments["content"])
 
-    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
-        path, data = self._target(arguments)
+    def approval_details(self, arguments: dict[str, Any], *, planned_folders=()) -> dict[str, str]:
+        path, data = self._target(arguments, planned_folders)
         return {
             "workspace": str(WORKSPACE.resolve()),
             "destination": str(path),
