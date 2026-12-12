@@ -1,5 +1,7 @@
 from pydantic import BaseModel, Field
 
+from app.schemas.approval import ToolApproval
+
 
 class ChatRequest(BaseModel):
     message: str = Field(min_length=1, max_length=10000)
@@ -11,3 +13,4 @@ class ChatResponse(BaseModel):
     response: str
     provider: str
     model: str
+    approval: ToolApproval | None = None

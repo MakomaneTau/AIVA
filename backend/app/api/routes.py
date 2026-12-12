@@ -4,6 +4,7 @@ import anyio
 from fastapi import APIRouter
 from fastapi.responses import StreamingResponse
 
+from app.schemas.approval import ApprovalDecisionRequest, ToolApproval
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.conversation import ConversationService
 from app.schemas.memory import MemoryCreate, MemoryUpdate
@@ -42,7 +43,7 @@ async def health_check():
     }
 
 
-@router.post("/api/chat", response_model=ChatResponse)
+@router.post("/api/chat", response_model=ChatResponse, response_model_exclude_unset=True)
 async def chat(request: ChatRequest):
 
     result = await conversation_service.chat(
@@ -69,6 +70,14 @@ async def get_conversation(session_id: str):
 async def delete_conversation(session_id: str):
 
     return conversation_service.delete_conversation(session_id)
+
+
+@router.post(
+    "/api/conversations/{session_id}/approvals/{approval_id}/decision",
+    response_model=ToolApproval,
+)
+def decide_tool_approval(session_id: str, approval_id: str, request: ApprovalDecisionRequest):
+    return conversation_service.approvals.decide(session_id, approval_id, request.decision)
 
 
 @router.post("/api/chat/stream")

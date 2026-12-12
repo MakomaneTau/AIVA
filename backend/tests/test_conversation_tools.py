@@ -20,6 +20,7 @@ def make_service():
     service.ai.generate_response_with_tools = AsyncMock()
 
     service.tool_executor = MagicMock()
+    service.approvals = MagicMock()
     service.tool_executor.registry.get.return_value = SimpleNamespace(
         requires_confirmation=False
     )
@@ -64,7 +65,7 @@ async def test_normal_response_without_tool_calls():
 
     result = await service._generate_with_tools([
         {"role": "user", "content": "Hello"}
-    ])
+    ], "test-session")
 
     assert result == "Hello! How can I help?"
     service.tool_executor.execute.assert_not_called()
@@ -87,7 +88,7 @@ async def test_executes_tool_and_returns_result_to_model():
 
     messages = [{"role": "user", "content": "List my files"}]
 
-    result = await service._generate_with_tools(messages)
+    result = await service._generate_with_tools(messages, "test-session")
 
     assert result == "I found the requested files."
 
@@ -123,7 +124,7 @@ async def test_handles_json_string_arguments():
 
     result = await service._generate_with_tools([
         {"role": "user", "content": "List files"}
-    ])
+    ], "test-session")
 
     assert result == "Directory listed."
 
@@ -152,7 +153,7 @@ async def test_rejects_malformed_tool_arguments():
 
     result = await service._generate_with_tools([
         {"role": "user", "content": "List files"}
-    ])
+    ], "test-session")
 
     assert result == "The tool request was invalid."
 
@@ -161,6 +162,7 @@ async def test_rejects_malformed_tool_arguments():
 
 async def test_confirmation_required_tool_is_not_executed():
     service = make_service()
+    service.approvals.prepare.return_value = None
 
     service.tool_executor.registry.get.return_value = SimpleNamespace(
         requires_confirmation=True
@@ -174,9 +176,10 @@ async def test_confirmation_required_tool_is_not_executed():
 
     result = await service._generate_with_tools([
         {"role": "user", "content": "Do something"}
-    ])
+    ], "test-session")
 
     assert "confirmation" in result.lower()
+    service.approvals.prepare.assert_called_once_with("test-session", "list_directory", {"path": "."})
     service.tool_executor.execute.assert_not_called()
 
 
@@ -194,7 +197,7 @@ async def test_stops_after_maximum_tool_iterations():
 
     result = await service._generate_with_tools([
         {"role": "user", "content": "Keep listing"}
-    ])
+    ], "test-session")
 
     assert "maximum number" in result.lower()
 

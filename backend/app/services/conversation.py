@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
 from app.database.connection import get_db_connection, get_messages, insert_messages
+from app.schemas.approval import ToolApproval
 from app.services.ai.context_window import (
     CONTEXT_LIMIT_REPLY,
     RECENT_TURNS,
@@ -24,6 +25,7 @@ from app.services.ai.tool_schema import convert_registry_to_ollama_tools
 from app.services.conversation_history import ConversationHistory
 from app.services.memory.memory_commands import MemoryCommandService
 from app.services.memory.memory_service import MemoryService
+from app.services.tools.approvals import ToolApprovalService
 from app.services.tools.tool_setup import create_tool_executor
 
 
@@ -42,6 +44,7 @@ class ConversationService:
         self.memory_commands = MemoryCommandService()
 
         self.tool_executor = create_tool_executor()
+        self.approvals = ToolApprovalService(self.tool_executor)
         self.ollama_tools = convert_registry_to_ollama_tools(
             self.tool_executor.registry
         )
@@ -97,9 +100,25 @@ class ConversationService:
     def _confirmation_reply(tool_name):
         return (
             f"I need your confirmation before running '{tool_name}'. "
-            "No tools in this request were executed. "
-            "The confirmation interface is not available yet."
+            "Please request this action on its own."
         )
+
+    @staticmethod
+    def _approval_reply(approval: ToolApproval) -> str:
+        return f"Approval required. {approval.action_details['prompt']}"
+
+    def _prepare_confirmation(self, session_id: str, tool_name: str, arguments) -> str | ToolApproval:
+        try:
+            parsed = self._parse_tool_arguments(arguments)
+            if parsed is None:
+                raise ValueError("Tool arguments must be a valid JSON object.")
+            approval = self.approvals.prepare(session_id, tool_name, parsed)
+        except (ValueError, OSError, RuntimeError) as error:
+            return f"I couldn't prepare '{tool_name}' for approval. {error}"
+
+        if approval is None:
+            return f"Confirmation is required for '{tool_name}', which currently has no approval prompt."
+        return approval
 
     @staticmethod
     def _parse_tool_arguments(arguments):
@@ -124,7 +143,8 @@ class ConversationService:
     async def _generate_with_tools(
         self,
         messages: list[dict],
-    ) -> str:
+        session_id: str,
+    ) -> str | ToolApproval:
         """
         Generate a response while allowing the model to call registered tools.
 
@@ -152,6 +172,9 @@ class ConversationService:
                 call.get("function", {}).get("name") for call in tool_calls
             )
             if confirmation is not None:
+                if len(tool_calls) == 1:
+                    arguments = tool_calls[0]["function"].get("arguments", {})
+                    return self._prepare_confirmation(session_id, confirmation, arguments)
                 return self._confirmation_reply(confirmation)
 
             # Preserve the assistant's original tool-call message.
@@ -207,12 +230,18 @@ class ConversationService:
 
                 history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
 
+        approval = None
         try:
             answer = self._command_reply(message, session_id)
 
             if answer is None:
                 messages = self._model_messages(message, session_id, history)
-                answer = await self._generate_with_tools(messages)
+                result = await self._generate_with_tools(messages, session_id)
+                if isinstance(result, ToolApproval):
+                    approval = result
+                    answer = self._approval_reply(approval)
+                else:
+                    answer = result
 
         except httpx.TimeoutException:
             raise HTTPException(
@@ -267,8 +296,13 @@ class ConversationService:
                 {"role": "user", "content": message},
                 {"role": "assistant", "content": answer},
             ], now)
+            if approval is not None:
+                self.approvals.save(connection, approval)
 
-        return self._chat_result(session_id, answer)
+        response = self._chat_result(session_id, answer)
+        if approval is not None:
+            response["approval"] = approval.model_dump(mode="json")
+        return response
 
 
     def list_conversations(self):
@@ -304,6 +338,7 @@ class ConversationService:
     def delete_conversation(self, session_id: str):
 
         with get_db_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
 
             conversation = connection.execute(
                 """
@@ -321,6 +356,10 @@ class ConversationService:
 
             connection.execute(
                 "DELETE FROM messages WHERE conversation_id = ?",
+                (session_id,)
+            )
+            connection.execute(
+                "DELETE FROM tool_approvals WHERE session_id = ?",
                 (session_id,)
             )
 
@@ -361,8 +400,7 @@ class ConversationService:
             )
         return session_id, turn_id, history
 
-    @staticmethod
-    def _save_stream_messages(session_id, turn_id, messages):
+    def _save_stream_messages(self, session_id, turn_id, messages, *, approval=None):
         now = datetime.now(timezone.utc).isoformat()
         with get_db_connection() as connection:
             updated = connection.execute(
@@ -371,6 +409,10 @@ class ConversationService:
             )
             if updated.rowcount:
                 insert_messages(connection, session_id, messages, now, turn_id=turn_id)
+                if approval is not None:
+                    self.approvals.save(connection, approval)
+            elif approval is not None:
+                raise HTTPException(status_code=404, detail="Conversation not found")
 
     def _stream_tool_requests(self, tool_calls):
         requests = []
@@ -495,6 +537,17 @@ class ConversationService:
                             assistant["thinking"] = "".join(thinking)
                         confirmation = self._confirmation_required(call["tool_name"] for call in requests)
                         content.clear()
+                        if confirmation is not None and len(requests) == 1:
+                            result = self._prepare_confirmation(session_id, confirmation, requests[0]["arguments"])
+                            if isinstance(result, ToolApproval):
+                                self._save_stream_messages(session_id, turn_id, [
+                                    {"role": "assistant", "content": self._approval_reply(result)},
+                                ], approval=result)
+                                yield {"type": "tool.approval_required", **result.model_dump(mode="json")}
+                            else:
+                                answer = result
+                            break
+
                         events = self._stream_tool_batch(session_id, turn_id, messages, assistant, requests, confirmation)
                         try:
                             async for event in events:
