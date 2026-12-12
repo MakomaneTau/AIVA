@@ -7,6 +7,7 @@ from tempfile import NamedTemporaryFile
 
 import httpx
 
+from app.schemas.approval import ToolApproval
 from app.services.voice.speech_to_text import SpeechToTextService
 from app.services.voice.text_to_speech import TextToSpeechService
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -152,6 +153,7 @@ class AIVAVoiceAssistant:
     def _stream_message(self, message):
         answer_parts = []
         displaying_text = False
+        approval = None
 
         with httpx.stream(
             "POST",
@@ -192,7 +194,9 @@ class AIVAVoiceAssistant:
                     answer_parts.append(content)
                     continue
 
-                if event_type not in ("tool_request", "tool_status", "tool_result", "error", "done"):
+                if event_type not in (
+                    "tool_request", "tool_status", "tool_result", "tool.approval_required", "error", "done",
+                ):
                     continue
 
                 if displaying_text:
@@ -209,14 +213,55 @@ class AIVAVoiceAssistant:
                         print(f"{event['tool_name']} [{status}]", flush=True)
                         if detail:
                             print(detail, flush=True)
+                    case "tool.approval_required":
+                        pending = ToolApproval.model_validate(event)
+                        if approval is not None or pending.status != "pending" or pending.session_id != self.session_id:
+                            raise ValueError("Unexpected approval request in the chat stream.")
+                        approval = pending
                     case "error":
                         print(f"Backend error: {event['message']}")
                         return None
                     case "done":
-                        return "".join(answer_parts)
+                        break
+            else:
+                print("\nThe chat stream ended before the response finished.")
+                return None
 
-        print("\nThe chat stream ended before the response finished.")
-        return None
+        if approval is not None:
+            self._decide_approval(approval)
+            return None
+        return "".join(answer_parts)
+
+    def _decide_approval(self, approval: ToolApproval):
+        choices = {"a": "approve", "approve": "approve", "r": "reject", "reject": "reject"}
+        while True:
+            try:
+                choice = input(f"{approval.action_details['prompt']} [a]pprove / [r]eject: ").strip().casefold()
+            except EOFError:
+                print("Approval is still pending.")
+                return
+            if choice in choices:
+                break
+            print("Enter a to approve or r to reject.")
+
+        url = f"{API_URL}/api/conversations/{approval.session_id}/approvals/{approval.approval_id}/decision"
+        try:
+            response = httpx.post(url, json={"decision": choices[choice]}, timeout=30.0)
+            response.raise_for_status()
+            recorded = ToolApproval.model_validate(response.json())
+        except httpx.HTTPStatusError as error:
+            print(f"Approval decision failed ({error.response.status_code}). {error.response.text}")
+            return
+        except (httpx.RequestError, ValueError) as error:
+            print(f"Could not verify the approval outcome. {error}")
+            return
+
+        print(f"{recorded.tool_name} [{recorded.status}]")
+        if recorded.status == "executing":
+            print("Execution was claimed and the outcome is still unconfirmed.")
+        elif recorded.result is not None:
+            detail = recorded.result.get("error") or json.dumps(recorded.result.get("result"), ensure_ascii=False)
+            print(detail)
 
     def speak(self, text: str):
         stop = Event()
