@@ -8,7 +8,7 @@ from fastapi import HTTPException
 
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
-from app.database.connection import get_db_connection, get_messages, insert_messages
+from app.database.connection import get_db_connection, get_messages, insert_messages, next_message_boundary
 from app.schemas.approval import ToolApproval
 from app.services.ai.context_window import (
     CONTEXT_LIMIT_REPLY,
@@ -51,9 +51,9 @@ class ConversationService:
 
         self.max_tool_iterations = 5
 
-    def _command_reply(self, message: str, session_id: str) -> str | None:
+    def _command_reply(self, message: str, session_id: str, *, before_message_id: int) -> str | None:
         # Saved-chat lookups also accept phrases that start with "remember".
-        answer = self.history.previous_prompts(message, session_id)
+        answer = self.history.previous_prompts(message, session_id, before_message_id=before_message_id)
         if answer is not None:
             return answer
         return self.memory_commands.handle_command(message)
@@ -226,13 +226,12 @@ class ConversationService:
             return self._chat_result(*continuation)
         new_conversation = session_id is None
 
-        if new_conversation:
-            session_id = str(uuid4())
-            history = []
+        with get_db_connection() as connection:
+            if new_conversation:
+                session_id = str(uuid4())
+                history = []
 
-        else:
-            with get_db_connection() as connection:
-
+            else:
                 conversation = connection.execute(
                     "SELECT id FROM conversations WHERE id = ?",
                     (session_id,)
@@ -246,10 +245,11 @@ class ConversationService:
 
                 self.approvals.expire_pending(connection, session_id)
                 history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
+            before_message_id = next_message_boundary(connection)
 
         approval = None
         try:
-            answer = self._command_reply(message, session_id)
+            answer = self._command_reply(message, session_id, before_message_id=before_message_id)
 
             if answer is None:
                 messages = self._model_messages(message, session_id, history)
@@ -521,7 +521,7 @@ class ConversationService:
 
         try:
             try:
-                answer = self._command_reply(message, session_id)
+                answer = self._command_reply(message, session_id, before_message_id=turn_id)
                 if answer is None:
                     messages = self._model_messages(message, session_id, history)
                     for _ in range(self.max_tool_iterations):

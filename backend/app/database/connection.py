@@ -135,6 +135,11 @@ def insert_messages(
     return cursor.lastrowid
 
 
+def next_message_boundary(connection: sqlite3.Connection) -> int:
+    """Return an exclusive ID boundary for the history visible to this request."""
+    return connection.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM messages").fetchone()[0]
+
+
 def get_messages(
     connection: sqlite3.Connection,
     session_id: str,

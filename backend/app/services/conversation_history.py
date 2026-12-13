@@ -1,9 +1,10 @@
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
+from datetime import datetime, time, timedelta, timezone, tzinfo
 from heapq import nlargest
-from itertools import groupby
+from itertools import groupby, islice
 from sqlite3 import Connection
 from unicodedata import normalize
 
@@ -43,8 +44,50 @@ CONTINUATION_REQUEST = re.compile(
     r"(?: (?:called|titled|named) (?P<title>.+?)| (?:about|on) (?P<topic>.+?)|"
     r" from (?:last time|earlier))?(?: please)?"
 )
-REQUEST_PREFIX = re.compile(r"^(?:hey (?:aiva|eva) |please |um |uh |can you |could you )+")
-HISTORY_REQUESTS = (TOPIC_REQUEST, LIST_REQUEST, TITLE_REQUEST, LATEST_REQUEST, CONTINUATION_REQUEST)
+SPOKEN_FILLER = r"(?:hey )?(?:aiva|eva) |um |uh |okay |well "
+SPOKEN_PREFIX = re.compile(rf"^(?:{SPOKEN_FILLER})+")
+REQUEST_PREFIX = re.compile(rf"^(?:{SPOKEN_FILLER}|please |(?:can|could|will|would) you |tell me )+")
+COUNT_WORDS = {
+    word: count for count, word in enumerate(
+        "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen "
+        "fifteen sixteen seventeen eighteen nineteen twenty".split()
+    )
+}
+UNITS = "|".join(word for word, count in COUNT_WORDS.items() if 1 <= count <= 9)
+TENS = "twenty|thirty|forty|fifty|sixty|seventy|eighty|ninety"
+WORD_COUNT = rf"(?:{'|'.join(COUNT_WORDS)}|(?:{TENS})(?: (?:{UNITS}))?)"
+COUNT = rf"(?:\d+|{WORD_COUNT}|(?:(?:{UNITS}) )?(?:hundred|thousand|million)(?: (?:and )?{WORD_COUNT})?)"
+COUNTED_PROMPTS = re.compile(
+    rf"(?:(?P<asked>what did i ask(?: you)?)(?: in| from)? |"
+    rf"(?:what (?:are|were|was|is)|(?:show|list|read|give)(?: me)?) )?"
+    rf"(?:my |the )?{PREVIOUS} (?P<count>(?:(?:minus|negative) )?{COUNT}) prompts?"
+    rf"(?: in this {THREAD})?(?: please)?"
+)
+LAST_REQUEST = re.compile(rf"what did i ask(?: you)?(?: last)?(?: in this {THREAD})?(?: please)?")
+FIRST_QUESTION = re.compile(
+    rf"what (?:was|is) my first question(?: in this {THREAD})?(?: please)?"
+)
+PREVIOUS_RESPONSE = re.compile(
+    rf"what (?:was|is) your {PREVIOUS} (?:response|answer|reply)(?: in this {THREAD})?(?: please)?"
+)
+YESTERDAY_REQUEST = re.compile(
+    rf"what did i ask(?: you)?(?: (?P<active>in this {THREAD}))? yesterday"
+    rf"(?: (?P<active_after>in this {THREAD}))?(?: please)?"
+)
+DISCUSSION_REQUEST = re.compile(r"what did we (?:discuss|talk) about (?P<topic>.+?)(?: please)?")
+HISTORY_REQUESTS = (
+    TOPIC_REQUEST, LIST_REQUEST, TITLE_REQUEST, LATEST_REQUEST, CONTINUATION_REQUEST,
+    COUNTED_PROMPTS, LAST_REQUEST, FIRST_QUESTION, PREVIOUS_RESPONSE, YESTERDAY_REQUEST, DISCUSSION_REQUEST,
+)
+QUESTION_OPENING = re.compile(
+    r"(?:what|when|where|which|who|whom|whose|why|how(?! to\b)|am|are|is|was|were|"
+    r"can|could|do|does|did|have|has|had|will|would|shall|should|may|might|must)\b"
+)
+REQUEST_OPENING = re.compile(
+    r"(?:please|let's|i (?:want|need) you to|"
+    r"add|calculate|check|compare|create|define|describe|explain|find|give|help|"
+    r"list|make|read|review|rewrite|search|show|summari[sz]e|tell|translate|write)\b"
+)
 FOLLOW_UP_WORDS = frozenset({
     "again", "ahead", "bye", "continue", "elaborate", "expand", "finish", "go", "going",
     "hello", "hey", "hi", "keep", "more", "next", "ok", "okay", "please", "proceed",
@@ -70,6 +113,31 @@ def _is_command(text: str) -> bool:
     )
 
 
+def _is_question(text: str) -> bool:
+    opening = SPOKEN_PREFIX.sub("", _normalize(text))
+    return "?" in normalize("NFKC", text) or QUESTION_OPENING.match(opening) is not None
+
+
+def _is_question_or_request(text: str) -> bool:
+    return _is_question(text) or REQUEST_OPENING.match(SPOKEN_PREFIX.sub("", _normalize(text))) is not None
+
+
+def _is_visible_answer(content: str, metadata: str | None) -> bool:
+    details = json.loads(metadata) if metadata else {}
+    return bool(content.strip()) and not any(
+        details.get(key) for key in ("interrupted", "tool_calls", "approval_request_id", "approval_id")
+    )
+
+
+def _stored_datetime(stamp: str) -> datetime:
+    value = datetime.fromisoformat(stamp)
+    return value if value.tzinfo is not None else value.replace(tzinfo=timezone.utc)
+
+
+def _utc_timestamp(stamp: str) -> str:
+    return _stored_datetime(stamp).astimezone(timezone.utc).isoformat(timespec="microseconds")
+
+
 @dataclass(frozen=True)
 class _SavedTurn:
     session_id: str
@@ -78,30 +146,72 @@ class _SavedTurn:
     created_at: str
     user: str
     assistant: str = ""
+    assistant_created_at: str | None = None
 
 
 class ConversationHistory:
+    def __init__(
+        self, *, clock: Callable[[], datetime] | None = None, local_timezone: tzinfo | None = None
+    ):
+        self._clock = clock or (lambda: datetime.now(timezone.utc))
+        self._local_timezone = local_timezone
+
     @staticmethod
-    def _saved_chats(connection: Connection, exclude: str | None = None, *, with_prompts: bool = False):
+    def _saved_chats(
+        connection: Connection,
+        exclude: str | None = None,
+        *,
+        with_prompts: bool = False,
+        before_message_id: int | None = None,
+    ):
         return connection.execute(
             """
             SELECT id, title, created_at, updated_at FROM conversations
-            WHERE id IS NOT ? AND (NOT ? OR EXISTS (
+            WHERE id IS NOT :exclude AND (NOT :with_prompts OR EXISTS (
                 SELECT 1 FROM messages WHERE conversation_id = conversations.id AND role = 'user'
+                  AND (:before_message_id IS NULL OR id < :before_message_id)
             ))
             ORDER BY updated_at DESC, id DESC
             """,
-            (exclude, with_prompts),
+            {"exclude": exclude, "with_prompts": with_prompts, "before_message_id": before_message_id},
         )
 
     def list_conversations(self) -> list[dict]:
         with get_db_connection() as connection:
             return [dict(row) for row in self._saved_chats(connection)]
 
-    def previous_prompts(self, message: str, session_id: str) -> str | None:
+    def previous_prompts(self, message: str, session_id: str, *, before_message_id: int) -> str | None:
         request = _normalize_request(message)
+        if counted := COUNTED_PROMPTS.fullmatch(request):
+            value = counted["count"]
+            digits = value.lstrip("0")
+            if value.isdecimal() and len(digits) <= 2 and not re.search(r"[-−]\s*\d", normalize("NFKC", message)):
+                count = int(digits or "0")
+            else:
+                count = COUNT_WORDS.get(value, 0)
+            if not 1 <= count <= 20:
+                return "Ask for between 1 and 20 previous prompts."
+            return self._recent_prompts(session_id, before_message_id, count, asked=bool(counted["asked"]))
+        if LAST_REQUEST.fullmatch(request):
+            return self._recent_prompts(session_id, before_message_id, 1, asked=True)
+        if FIRST_QUESTION.fullmatch(request):
+            with get_db_connection() as connection:
+                rows = self._user_messages(connection, session_id, before_message_id)
+                for row in rows:
+                    if _is_question(row["content"]):
+                        return f"Your first question in this conversation was:\n{row['content']}"
+            return "There are no earlier questions in this conversation."
+        if PREVIOUS_RESPONSE.fullmatch(request):
+            return self._previous_response(session_id, before_message_id)
+        if yesterday := YESTERDAY_REQUEST.fullmatch(request):
+            active = session_id if yesterday["active"] or yesterday["active_after"] else None
+            return self._yesterday(active, before_message_id)
+        if discussion := DISCUSSION_REQUEST.fullmatch(request):
+            return self._discussion(discussion["topic"], before_message_id)
         if topic_match := TOPIC_REQUEST.fullmatch(request):
-            return self.find_saved_prompts(topic_match["topic"] or topic_match["item"])
+            return self.find_saved_prompts(
+                topic_match["topic"] or topic_match["item"], before_message_id=before_message_id,
+            )
 
         selection = TITLE_REQUEST.fullmatch(request)
         listing = LIST_REQUEST.fullmatch(request)
@@ -109,7 +219,7 @@ class ConversationHistory:
             return None
 
         with get_db_connection() as connection:
-            chats = self._saved_chats(connection, session_id, with_prompts=True)
+            chats = self._saved_chats(connection, session_id, with_prompts=True, before_message_id=before_message_id)
             if listing:
                 entries = [f'{chat["updated_at"][:10]} — {chat["title"] or "Untitled"}' for chat in chats]
                 if not entries:
@@ -137,11 +247,120 @@ class ConversationHistory:
             prompts = connection.execute(
                 """
                 SELECT content FROM messages
-                WHERE conversation_id = ? AND role = 'user' ORDER BY id
+                WHERE conversation_id = ? AND role = 'user' AND id < ? ORDER BY id
                 """,
-                (conversation["id"],),
+                (conversation["id"], before_message_id),
             )
             return "\n".join([heading, *(f"{index}. {row['content']}" for index, row in enumerate(prompts, 1))])
+
+    @staticmethod
+    def _user_messages(
+        connection: Connection,
+        session_id: str | None,
+        before_message_id: int,
+        *,
+        newest_first: bool = False,
+        date_range: tuple[str, str] | None = None,
+    ):
+        session_filter = "AND m.conversation_id = :session_id" if session_id is not None else ""
+        date_filter = ""
+        order = "m.id DESC" if newest_first else "m.id ASC"
+        parameters = {"session_id": session_id, "before_message_id": before_message_id}
+        if date_range is not None:
+            connection.create_function("utc_timestamp", 1, _utc_timestamp, deterministic=True)
+            date_filter = "AND utc_timestamp(m.created_at) >= :start AND utc_timestamp(m.created_at) < :end"
+            order = "utc_timestamp(m.created_at), m.id"
+            parameters.update(start=date_range[0], end=date_range[1])
+        rows = connection.execute(
+            f"""
+            SELECT m.content, c.title
+            FROM messages m JOIN conversations c ON c.id = m.conversation_id
+            WHERE m.role = 'user' AND m.id < :before_message_id
+              {session_filter}
+              {date_filter}
+            ORDER BY {order}
+            """,
+            parameters,
+        )
+        return (row for row in rows if row["content"].strip() and not _is_command(row["content"]))
+
+    def _recent_prompts(self, session_id: str, before_message_id: int, count: int, *, asked: bool) -> str:
+        with get_db_connection() as connection:
+            rows = self._user_messages(connection, session_id, before_message_id, newest_first=True)
+            prompts = list(islice(
+                (row["content"] for row in rows if not asked or _is_question_or_request(row["content"])),
+                count,
+            ))
+        if not prompts:
+            return "There are no earlier questions or requests in this conversation." if asked else (
+                "There are no earlier prompts in this conversation."
+            )
+        kind = "question or request" if len(prompts) == 1 else "questions or requests"
+        if not asked:
+            kind = "prompt" if len(prompts) == 1 else "prompts"
+        return "\n".join([
+            f"I found {len(prompts)} earlier {kind} in this conversation.",
+            *(f"{index}. {prompt}" for index, prompt in enumerate(reversed(prompts), 1)),
+        ])
+
+    @staticmethod
+    def _previous_response(session_id: str, before_message_id: int) -> str:
+        with get_db_connection() as connection:
+            rows = connection.execute(
+                """
+                SELECT a.content, a.metadata, u.content AS prompt
+                FROM messages a
+                LEFT JOIN messages u ON u.id = COALESCE(a.turn_id, (
+                    SELECT id FROM messages
+                    WHERE conversation_id = a.conversation_id AND role = 'user' AND id < a.id
+                    ORDER BY id DESC LIMIT 1
+                ))
+                WHERE a.conversation_id = ? AND a.role = 'assistant' AND a.id < ?
+                ORDER BY a.id DESC
+                """,
+                (session_id, before_message_id),
+            )
+            for row in rows:
+                if _is_visible_answer(row["content"], row["metadata"]) and not _is_command(row["prompt"] or ""):
+                    return f"My previous response in this conversation was:\n{row['content']}"
+        return "There is no earlier completed response in this conversation."
+
+    def _yesterday(self, session_id: str | None, before_message_id: int) -> str:
+        today = self._clock().astimezone(self._local_timezone).date()
+        yesterday = today - timedelta(days=1)
+        # With no explicit zone, convert each naive midnight using the host's local rules for that date.
+        date_range = tuple(
+            datetime.combine(day, time.min, self._local_timezone)
+            .astimezone(timezone.utc).isoformat(timespec="microseconds")
+            for day in (yesterday, today)
+        )
+        with get_db_connection() as connection:
+            matches = [
+                f"{yesterday} — {row['title'] or 'Untitled'} — {row['content']}"
+                for row in self._user_messages(connection, session_id, before_message_id, date_range=date_range)
+                if _is_question_or_request(row["content"])
+            ]
+        if not matches:
+            scope = "this conversation" if session_id is not None else "your saved chats"
+            return f"I found no questions or requests from {yesterday} in {scope}."
+        return "\n".join([f"Questions and requests from {yesterday}.", *matches])
+
+    def _discussion(self, topic: str, before_message_id: int) -> str:
+        matches = self._search(topic, None, limit=5, strict=True, before_message_id=before_message_id)
+        if not matches:
+            return f"I couldn’t find a saved discussion about “{topic}”."
+        terms = set(search_terms(topic))
+        results = [f"Saved excerpts about “{topic}”."]
+        for _, turn in matches:
+            user_overlap = terms.intersection(search_terms(turn.user))
+            assistant_overlap = terms.intersection(search_terms(turn.assistant))
+            if len(assistant_overlap) > len(user_overlap):
+                speaker, excerpt, stamp = "AIVA", turn.assistant, turn.assistant_created_at or turn.created_at
+            else:
+                speaker, excerpt, stamp = "You", turn.user, turn.created_at
+            date = _stored_datetime(stamp).astimezone(self._local_timezone).date()
+            results.append(f"{turn.title} — {date} — {speaker}: {self._preview(excerpt, terms, 320)}")
+        return "\n".join(results)
 
     def resolve_continuation(self, message: str, session_id: str | None) -> tuple[str | None, str] | None:
         request = CONTINUATION_REQUEST.fullmatch(_normalize_request(message))
@@ -184,8 +403,8 @@ class ConversationHistory:
                     return None, "There are no matching saved conversations to resume yet."
             return chat["id"], f'Resumed “{chat["title"] or "Untitled"}”.'
 
-    def find_saved_prompts(self, topic: str) -> str:
-        matches = self._search(topic, None, limit=5, strict=True, distinct="user")
+    def find_saved_prompts(self, topic: str, *, before_message_id: int | None = None) -> str:
+        matches = self._search(topic, None, limit=5, strict=True, distinct="user", before_message_id=before_message_id)
         if not matches:
             return f'I couldn’t find a saved prompt that mentions “{topic}”. Do you remember another word from it?'
 
@@ -207,7 +426,7 @@ class ConversationHistory:
         before_message_id: int | None = None,
     ) -> list[dict]:
         """Return relevant saved dialogue from outside the active prompt window."""
-        matches = self._search(message, session_id, limit=limit, before_message_id=before_message_id)
+        matches = self._search(message, session_id, limit=limit, active_context_before_id=before_message_id)
         terms = set(search_terms(message)) - FOLLOW_UP_WORDS
         return [
             {
@@ -244,6 +463,7 @@ class ConversationHistory:
         *,
         limit: int,
         before_message_id: int | None = None,
+        active_context_before_id: int | None = None,
         strict: bool = False,
         distinct: str | None = None,
     ) -> list[tuple[int, _SavedTurn]]:
@@ -260,7 +480,7 @@ class ConversationHistory:
 
         def matches(connection):
             connection.create_function("has_history_term", 1, has_history_term)
-            for turn in self._candidate_turns(connection, exclude, before_message_id):
+            for turn in self._candidate_turns(connection, exclude, before_message_id, active_context_before_id):
                 if not strict and not turn.assistant:
                     continue
                 user_words = search_terms(turn.user)
@@ -290,7 +510,10 @@ class ConversationHistory:
 
     @staticmethod
     def _candidate_turns(
-        connection: Connection, exclude: str | None, before_message_id: int | None
+        connection: Connection,
+        exclude: str | None,
+        before_message_id: int | None,
+        active_context_before_id: int | None,
     ) -> Iterator[_SavedTurn]:
         # Retrieve complete text for candidate turns alone. Older messages are paired
         # by their preceding user prompt because they have no explicit turn ID.
@@ -302,6 +525,7 @@ class ConversationHistory:
                 )) AS user_id
                 FROM messages
                 WHERE role IN ('user', 'assistant')
+                  AND (? IS NULL OR id < ?)
                   AND (conversation_id IS NOT ? OR COALESCE(turn_id, id) < ?)
             ), candidate_turns AS (
                 SELECT DISTINCT t.user_id
@@ -315,18 +539,19 @@ class ConversationHistory:
             JOIN conversations c ON c.id = m.conversation_id
             ORDER BY t.user_id, m.id
             """,
-            (exclude, before_message_id),
+            (before_message_id, before_message_id, exclude, active_context_before_id),
         )
         for user_id, turn in groupby(rows, key=lambda row: row["user_id"]):
             user = next(turn)
             if user["role"] != "user" or _is_command(user["content"]):
                 continue
             assistant = ""
+            assistant_created_at = None
             for row in turn:
-                metadata = json.loads(row["metadata"]) if row["metadata"] else {}
-                if not (metadata.get("interrupted") or metadata.get("tool_calls")) and row["content"].strip():
+                if _is_visible_answer(row["content"], row["metadata"]):
                     assistant = row["content"]
+                    assistant_created_at = row["created_at"]
             yield _SavedTurn(
                 user["conversation_id"], user["title"] or "Untitled", user_id,
-                user["created_at"], user["content"], assistant,
+                user["created_at"], user["content"], assistant, assistant_created_at,
             )
