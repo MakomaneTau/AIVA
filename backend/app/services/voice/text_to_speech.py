@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import subprocess
@@ -7,16 +8,36 @@ from pathlib import Path
 from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 
-import sounddevice as sd
+from app.core import config
+from app.services.voice.audio import get_audio
+
+
+def piper_sample_rate(config_file: Path) -> int:
+    with config_file.open("rb") as stream:
+        data = stream.read(65537)
+    if len(data) > 65536:
+        raise ValueError("The Piper voice configuration is too large.")
+    try:
+        voice = json.loads(data)
+        sample_rate = voice["audio"]["sample_rate"]
+        dimensions = (sample_rate, voice["num_symbols"], voice["num_speakers"])
+        phonemes = voice["phoneme_id_map"]
+        espeak_voice = voice["espeak"]["voice"]
+    except (KeyError, TypeError):
+        raise ValueError("The Piper voice configuration is incomplete.") from None
+    if (any(type(value) is not int or value <= 0 for value in dimensions)
+            or not isinstance(phonemes, dict) or not isinstance(espeak_voice, str)):
+        raise ValueError("The Piper voice configuration is invalid.")
+    return sample_rate
 
 
 class TextToSpeechService:
-    def __init__(self, voice="en_GB-southern_english_female-low"):
-        self.voice = voice
+    def __init__(self, voice=None):
+        self.voice = voice or config.PIPER_VOICE
         self.output_dir = Path("audio")
-        self.output_dir.mkdir(exist_ok=True)
 
     def generate_speech(self, text: str) -> Path:
+        self.output_dir.mkdir(exist_ok=True)
         output_file = self.output_dir / "aiva_response.wav"
         self._synthesize(text, output_file, Event())
         return output_file
@@ -28,7 +49,7 @@ class TextToSpeechService:
         command = [
             sys.executable, "-m", "piper",
             "--model", self.voice,
-            "--data-dir", str(Path(__file__).resolve().parents[3]),
+            "--data-dir", str(config.PIPER_VOICE_DIR),
             "--output_file", str(output_file),
         ]
 
@@ -39,6 +60,8 @@ class TextToSpeechService:
             with subprocess.Popen(
                 command,
                 stdin=piper_input,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
             ) as process:
                 try:
@@ -71,6 +94,7 @@ class TextToSpeechService:
         if stop_event is None:
             self._play(self.generate_speech(spoken_text), Event())
         elif not stop_event.is_set():
+            self.output_dir.mkdir(exist_ok=True)
             with TemporaryDirectory(dir=self.output_dir) as directory:
                 audio_file = Path(directory) / "response.wav"
                 if self._synthesize(spoken_text, audio_file, stop_event):
@@ -91,6 +115,7 @@ class TextToSpeechService:
         if not audio or stop_event.is_set():
             return
 
+        sd = get_audio()
         finished = Event()
         offset = 0
 
@@ -123,4 +148,4 @@ class TextToSpeechService:
             finally:
                 stream.close()
         except sd.PortAudioError as error:
-            raise RuntimeError(str(error)) from error
+            raise RuntimeError("The audio output stream is unavailable.") from error

@@ -18,25 +18,16 @@ from app.services.tools.file_system_tools import (
 )
 
 
+BUILTIN_TOOLS = (
+    CurrentDateTimeTool, SystemInfoTool, BatteryStatusTool, ApplicationLauncherTool,
+    ListDirectoryTool, SearchFilesTool, ReadTextFileTool, CreateFileTool,
+    EditFileTool, DeleteFileTool, CreateFolderTool, MoveFileTool,
+)
+EXPECTED_TOOL_NAMES = frozenset(tool.name for tool in BUILTIN_TOOLS)
+
+
 def create_tool_executor() -> ToolExecutor:
     registry = ToolRegistry()
-
-    # System tools
-    registry.register(CurrentDateTimeTool())
-    registry.register(SystemInfoTool())
-    registry.register(BatteryStatusTool())
-
-    # Application tools
-    registry.register(ApplicationLauncherTool())
-
-    # File system tools
-    registry.register(ListDirectoryTool())
-    registry.register(SearchFilesTool())
-    registry.register(ReadTextFileTool())
-    registry.register(CreateFileTool())
-    registry.register(EditFileTool())
-    registry.register(DeleteFileTool())
-    registry.register(CreateFolderTool())
-    registry.register(MoveFileTool())
-
+    for tool in BUILTIN_TOOLS:
+        registry.register(tool())
     return ToolExecutor(registry)

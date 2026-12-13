@@ -1,5 +1,6 @@
 import wave
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 
@@ -91,7 +92,7 @@ def test_microphone_stream_collects_copied_mono_blocks(monkeypatch):
         def __exit__(self, *_):
             return False
 
-    monkeypatch.setattr(speech_to_text.sd, "InputStream", InputStream)
+    monkeypatch.setattr(speech_to_text, "get_audio", lambda: SimpleNamespace(InputStream=InputStream))
     service = speech_to_text.SpeechToTextService.__new__(speech_to_text.SpeechToTextService)
     with service.open_microphone() as microphone:
         np.testing.assert_array_equal(microphone.read(timeout=0), np.ones(BLOCK_SIZE))

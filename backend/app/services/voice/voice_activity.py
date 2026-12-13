@@ -1,11 +1,13 @@
+from __future__ import annotations
+
 from collections import deque
+from typing import TYPE_CHECKING
 
-import numpy as np
-from faster_whisper.vad import get_speech_timestamps
+from app.services.voice.audio import BLOCK_SIZE, SAMPLE_RATE
 
+if TYPE_CHECKING:
+    import numpy as np
 
-SAMPLE_RATE = 16000
-BLOCK_SIZE = 512
 BLOCK_DURATION_MS = 1000 * BLOCK_SIZE // SAMPLE_RATE
 
 _PRE_ROLL_BLOCKS = 8
@@ -49,11 +51,16 @@ class VoiceActivityDetector:
         ):
             return False, None
 
+        import numpy as np
+
         utterance = np.concatenate(self._utterance)
         self.reset()
         return False, utterance
 
     def _latest_block_has_speech(self) -> bool:
+        import numpy as np
+        from faster_whisper.vad import get_speech_timestamps
+
         # Silero uses recent audio as context for classifying the current block.
         recent_audio = np.concatenate(self._recent_blocks)
         segments = get_speech_timestamps(

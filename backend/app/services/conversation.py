@@ -3,9 +3,9 @@ from datetime import datetime, timezone
 from uuid import uuid4
 
 import anyio
-import httpx
 from fastapi import HTTPException
 
+from app.core.chat_errors import public_chat_error
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
 from app.database.connection import get_db_connection, get_messages, insert_messages, next_message_boundary
@@ -126,13 +126,13 @@ class ConversationService:
         return ToolApprovalService.group(approvals)
 
     def _prepare_action(self, session_id: str, tool_name: str, arguments, previous) -> str | ToolApproval:
+        parsed = self._parse_tool_arguments(arguments)
+        if parsed is None:
+            return f"I couldn't prepare '{tool_name}' for approval. Tool arguments must be a valid JSON object."
         try:
-            parsed = self._parse_tool_arguments(arguments)
-            if parsed is None:
-                raise ValueError("Tool arguments must be a valid JSON object.")
             approval = self.approvals.prepare(session_id, tool_name, parsed, previous=tuple(previous))
-        except (ValueError, OSError, RuntimeError) as error:
-            return f"I couldn't prepare '{tool_name}' for approval. {error}"
+        except (ValueError, OSError, RuntimeError):
+            return f"I couldn't prepare '{tool_name}' for approval. Check the target and try again."
 
         if approval is None:
             return f"Confirmation is required for '{tool_name}', which currently has no approval prompt."
@@ -156,7 +156,10 @@ class ConversationService:
                 "error": "Tool arguments must be a valid JSON object.",
             }
 
-        return self.tool_executor.execute(tool_name=tool_name, arguments=arguments)
+        result = self.tool_executor.execute(tool_name=tool_name, arguments=arguments)
+        if not result["success"] and "error" in result:
+            return {**result, "error": "The tool could not complete the request. Check its arguments and try again."}
+        return result
 
     async def _generate_with_tools(
         self,
@@ -248,36 +251,15 @@ class ConversationService:
             before_message_id = next_message_boundary(connection)
 
         approval = None
-        try:
-            answer = self._command_reply(message, session_id, before_message_id=before_message_id)
-
-            if answer is None:
-                messages = self._model_messages(message, session_id, history)
-                result = await self._generate_with_tools(messages, session_id)
-                if isinstance(result, ToolApproval):
-                    approval = result
-                    answer = self._approval_reply(approval)
-                else:
-                    answer = result
-
-        except httpx.TimeoutException:
-            raise HTTPException(
-                status_code=504,
-                detail="AIVA's AI service timed out."
-            )
-
-        except httpx.RequestError:
-            raise HTTPException(
-                status_code=503,
-                detail="AIVA cannot connect to the local AI service."
-            )
-        except HTTPException:
-            raise
-        except Exception as error:
-            raise HTTPException(
-                status_code=503,
-                detail=f"AIVA could not process the request: {error}"
-            ) from error
+        answer = self._command_reply(message, session_id, before_message_id=before_message_id)
+        if answer is None:
+            messages = self._model_messages(message, session_id, history)
+            result = await self._generate_with_tools(messages, session_id)
+            if isinstance(result, ToolApproval):
+                approval = result
+                answer = self._approval_reply(approval)
+            else:
+                answer = result
 
         with get_db_connection() as connection:
             now = datetime.now(timezone.utc).isoformat()
@@ -587,12 +569,8 @@ class ConversationService:
                     self._save_stream_messages(session_id, turn_id, [
                         {"role": "assistant", "content": "".join(content), "interrupted": True},
                     ])
-        except httpx.TimeoutException:
-            error_message = "AIVA's AI service timed out."
-        except httpx.RequestError:
-            error_message = "AIVA cannot connect to the local AI service."
         except Exception as error:
-            error_message = str(error)
+            _, error_message = public_chat_error(error)
         else:
             yield {"type": "done", "session_id": session_id}
             return

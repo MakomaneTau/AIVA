@@ -1,4 +1,6 @@
 import os
+from pathlib import Path
+
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -20,3 +22,7 @@ DATABASE_PATH = os.getenv(
     "DATABASE_PATH",
     "aiva.db"
 )
+
+WHISPER_MODEL = os.getenv("AIVA_WHISPER_MODEL", "base")
+PIPER_VOICE = "en_GB-southern_english_female-low"
+PIPER_VOICE_DIR = Path(__file__).resolve().parents[2]

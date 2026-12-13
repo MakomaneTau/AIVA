@@ -1,6 +1,6 @@
 
+import argparse
 import json
-import subprocess
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -13,17 +13,27 @@ if sys.platform == "win32":
     import msvcrt
 
 import httpx
-from sounddevice import PortAudioError
 
+from app.core import config
+from app.core.chat_errors import AI_TIMEOUT, CHAT_FAILED, PUBLIC_CHAT_ERRORS
 from app.schemas.approval import ToolApproval
+from app.services.voice.audio import SAMPLE_RATE, check_audio_access
 from app.services.voice.speech_to_text import SpeechToTextService
-from app.services.voice.text_to_speech import TextToSpeechService
+from app.services.voice.text_to_speech import TextToSpeechService, piper_sample_rate
 from app.services.voice.voice_activity import VoiceActivityDetector
 
 API_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"{API_URL}/api/chat/stream"
 
 SESSION_FILE = Path(__file__).parent / "active_session.json"
+SAFE_APPROVAL_FAILURES = frozenset({
+    "The action details changed after the request was created.",
+    "The destination already exists.",
+    "The folder or path already exists.",
+    "Destination already exists.",
+    "Destination directory does not exist.",
+    "The file changed while preparing the edit.",
+})
 
 
 def escape_pressed() -> bool:
@@ -46,12 +56,17 @@ def chat_events(response: httpx.Response) -> Iterator[dict]:
             yield event
 
 
+def approval_failure(result: dict) -> str | None:
+    notice = result.get("error")
+    return notice if isinstance(notice, str) and notice in SAFE_APPROVAL_FAILURES else None
+
+
 class AIVAVoiceAssistant:
 
     def __init__(self):
         print("Initializing AIVA...")
 
-        self.stt = SpeechToTextService(model_size="base")
+        self.stt = SpeechToTextService(model_size=config.WHISPER_MODEL)
         self.tts = TextToSpeechService()
 
         self.session_id: str | None = None
@@ -79,8 +94,8 @@ class AIVAVoiceAssistant:
 
         except FileNotFoundError:
             print("No previous conversation found.")
-        except (ValueError, OSError) as error:
-            print(f"Could not read saved session: {error}")
+        except (ValueError, OSError):
+            print("Could not read the saved conversation. AIVA will start a fresh chat.")
 
     def save_active_session(self):
         """Persist the active conversation ID."""
@@ -103,8 +118,8 @@ class AIVAVoiceAssistant:
         self.session_id = None
         try:
             SESSION_FILE.unlink(missing_ok=True)
-        except OSError as error:
-            print(f"Could not remove the saved conversation ID. {error}")
+        except OSError:
+            print("Could not remove the saved conversation ID. Check the session file permissions.")
 
         print("A new conversation has been started.")
 
@@ -157,12 +172,19 @@ class AIVAVoiceAssistant:
                 print("The saved conversation is no longer available.")
                 self.clear_active_session()
                 return self._stream_message(message)
-        except httpx.RequestError as error:
-            print(f"\nConnection error: {error}")
+        except httpx.TimeoutException:
+            print("\nThe local AIVA API did not respond in time. Try again.")
+        except httpx.RequestError:
+            print("\nCould not reach the local AIVA API. Check that it is running and try again.")
         except httpx.HTTPStatusError as error:
-            print(f"Backend error: {error.response.text}")
-        except (ValueError, KeyError, AttributeError) as error:
-            print(f"\nCould not read the chat stream. {error}")
+            if error.response.status_code == 504:
+                print(AI_TIMEOUT)
+            elif error.response.status_code == 422:
+                print("The API could not accept that message. Try a shorter text message.")
+            else:
+                print(f"The API could not accept the message (HTTP {error.response.status_code}). Try again.")
+        except (ValueError, KeyError, AttributeError, TypeError):
+            print("\nCould not read the chat stream. Try again.")
         return None
 
     def _stream_message(self, message):
@@ -194,8 +216,8 @@ class AIVAVoiceAssistant:
                     self.session_id = session_id
                     try:
                         self.save_active_session()
-                    except OSError as error:
-                        print(f"Could not save the active conversation. {error}")
+                    except OSError:
+                        print("Could not save the active conversation. Check the session file permissions.")
                     continue
 
                 if event_type == "token":
@@ -223,18 +245,15 @@ class AIVAVoiceAssistant:
                         print(f"Requested {event['tool_name']}.", flush=True)
                     case "tool_status" | "tool_result":
                         status = event["status"].replace("_", " ")
-                        result = event.get("result", {})
-                        detail = result.get("error") or result.get("message")
                         print(f"{event['tool_name']} [{status}]", flush=True)
-                        if detail:
-                            print(detail, flush=True)
                     case "tool.approval_required":
                         pending = ToolApproval.model_validate(event)
                         if approval is not None or pending.status != "pending" or pending.session_id != self.session_id:
                             raise ValueError("Unexpected approval request in the chat stream.")
                         approval = pending
                     case "error":
-                        print(f"Backend error: {event['message']}")
+                        notice = event.get("message")
+                        print(notice if isinstance(notice, str) and notice in PUBLIC_CHAT_ERRORS else CHAT_FAILED)
                         return None
                     case "done":
                         break
@@ -257,8 +276,7 @@ class AIVAVoiceAssistant:
             pending = [ToolApproval.model_validate(item) for item in response.json()]
             if any(item.session_id != self.session_id or item.status != "pending" for item in pending):
                 raise ValueError("Unexpected pending approval.")
-        except (httpx.HTTPError, ValueError, TypeError) as error:
-            print(error)
+        except (httpx.HTTPError, ValueError, TypeError):
             return "I couldn't retrieve pending approvals."
         if not pending:
             return "There are no pending approvals in this conversation."
@@ -272,8 +290,8 @@ class AIVAVoiceAssistant:
             print("Listening for your decision...", flush=True)
             try:
                 reply = self.listen()
-            except (PortAudioError, OSError, RuntimeError, ValueError) as error:
-                print(f"Could not hear your decision. {error}")
+            except Exception:
+                print("Could not hear your decision. Please use the keyboard.")
             else:
                 print(f"You: {reply or '[silence]'}")
                 # Match the entire reply so a qualification cannot authorize an action.
@@ -318,11 +336,11 @@ class AIVAVoiceAssistant:
             if (recorded.approval_id, recorded.session_id) != (approval.approval_id, approval.session_id):
                 raise ValueError("The backend returned a different approval.")
         except httpx.HTTPStatusError as error:
-            print(f"Approval decision failed ({error.response.status_code}). {error.response.text}")
+            print(f"Approval decision failed (HTTP {error.response.status_code}).")
             self.speak("I couldn't verify the outcome of that request.")
             return
-        except (httpx.RequestError, ValueError) as error:
-            print(f"Could not verify the approval outcome. {error}")
+        except (httpx.RequestError, ValueError):
+            print("Could not verify the approval outcome. Review pending approvals before retrying.")
             self.speak("I couldn't verify the outcome of that request.")
             return
 
@@ -334,8 +352,10 @@ class AIVAVoiceAssistant:
                     status = "skipped"
                 elif result["success"]:
                     status = "succeeded"
+                elif notice := approval_failure(result):
+                    status = f"failed. {notice}"
                 else:
-                    status = "failed. " + result["error"]
+                    status = "failed"
                 lines.append(f"Action {number}, {result['tool'].replace('_', ' ')}, {status}.")
             outcome = " ".join(lines)
             print(outcome)
@@ -354,7 +374,7 @@ class AIVAVoiceAssistant:
                     "launch_application": "I launched the application.",
                 }.get(recorded.tool_name, "The action succeeded.")
             case "failed":
-                outcome = (recorded.result or {}).get("error") or "The action failed."
+                outcome = approval_failure(recorded.result or {}) or "The action failed. Check the target before trying again."
             case "rejected":
                 outcome = "Request rejected. I didn't run the action."
             case "expired":
@@ -385,9 +405,8 @@ class AIVAVoiceAssistant:
                     # Signal Piper before the executor waits for its worker.
                     stop.set()
 
-        except (OSError, RuntimeError, UnicodeError,
-                subprocess.CalledProcessError) as error:
-            print(f"Could not play speech. {error}")
+        except Exception:
+            print("Could not play speech. Check the Piper voice and audio output, or continue with text.")
             return False
 
         # Give the speaker output a moment to decay before the next prompt.
@@ -398,7 +417,7 @@ class AIVAVoiceAssistant:
         print("\n================================")
         print("       AIVA VOICE ASSISTANT")
         print("================================")
-        print("Press ENTER to speak.")
+        print("Press ENTER to speak, or type a message.")
         print("For approvals, say 'I approve' or 'no thank you' after the prompt.")
         print("Say 'skip' to decide later. Say or type 'pending approvals' to review this chat's requests.")
         print("Press Esc during the approval prompt to switch to typing.")
@@ -412,12 +431,14 @@ class AIVAVoiceAssistant:
         try:
             while True:
 
-                typed = input("Press ENTER when you're ready...").strip()
-                if typed.casefold() in ("pending approvals", "review pending approvals"):
-                    user_message = typed
-                else:
+                user_message = input("Message (or press ENTER to speak): ").strip()
+                if not user_message:
                     print("\nAIVA is listening...")
-                    user_message = self.listen()
+                    try:
+                        user_message = self.listen()
+                    except Exception:
+                        print("Could not use voice input. Type a message or press Enter to try again.")
+                        continue
 
                 if not user_message:
                     print("I couldn't understand that. Try again.")
@@ -450,6 +471,26 @@ class AIVAVoiceAssistant:
             print("AIVA has been shut down.")
 
 
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Run the local AIVA voice assistant.")
+    parser.add_argument("--check-audio", action="store_true", help="Check access to the default audio devices.")
+    if parser.parse_args(argv).check_audio:
+        voice_config = config.PIPER_VOICE_DIR / f"{config.PIPER_VOICE}.onnx.json"
+        try:
+            output_rate = piper_sample_rate(voice_config)
+        except (OSError, ValueError):
+            output_rate = SAMPLE_RATE
+        try:
+            results = check_audio_access(output_rate)
+        except KeyboardInterrupt:
+            print("\nAudio check cancelled.")
+            return 130
+        for device, (_, notice) in results.items():
+            print(f"{device}: {notice}")
+        return int(not all(success for success, _ in results.values()))
+    AIVAVoiceAssistant().run()
+    return 0
+
+
 if __name__ == "__main__":
-    assistant = AIVAVoiceAssistant()
-    assistant.run()
+    raise SystemExit(main())

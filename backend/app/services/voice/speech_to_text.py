@@ -1,12 +1,15 @@
+from __future__ import annotations
+
 from collections.abc import Iterator
 from contextlib import contextmanager
 from queue import Empty, Full, Queue
+from typing import TYPE_CHECKING
 
-import numpy as np
-import sounddevice as sd
-from faster_whisper import WhisperModel
+from app.core import config
+from app.services.voice.audio import BLOCK_SIZE, SAMPLE_RATE, get_audio
 
-from app.services.voice.voice_activity import BLOCK_SIZE, SAMPLE_RATE
+if TYPE_CHECKING:
+    import numpy as np
 
 
 class Microphone:
@@ -37,17 +40,13 @@ class Microphone:
 
 
 class SpeechToTextService:
-    def __init__(self, model_size="base"):
-        print(f"Loading Whisper model: {model_size}")
-
-        self.model = WhisperModel(
-            model_size,
-            device="cpu",
-            compute_type="int8"
-        )
+    def __init__(self, model_size=None):
+        self.model_size = model_size or config.WHISPER_MODEL
+        self.model = None
 
     @contextmanager
     def open_microphone(self) -> Iterator[Microphone]:
+        sd = get_audio()
         microphone = Microphone()
         with sd.InputStream(
             samplerate=SAMPLE_RATE,
@@ -59,6 +58,7 @@ class SpeechToTextService:
             yield microphone
 
     def record_audio(self, duration=5, sample_rate=SAMPLE_RATE):
+        sd = get_audio()
         print("Listening... Speak now!")
 
         audio = sd.rec(
@@ -74,7 +74,12 @@ class SpeechToTextService:
         return audio.flatten()
 
     def transcribe(self, audio):
-        segments, info = self.model.transcribe(
+        if self.model is None:
+            from faster_whisper import WhisperModel
+
+            print("Loading Whisper model...")
+            self.model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+        segments, _ = self.model.transcribe(
             audio,
             language="en",
             vad_filter=True

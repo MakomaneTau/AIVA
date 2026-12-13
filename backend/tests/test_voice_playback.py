@@ -4,6 +4,8 @@ import wave
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
@@ -47,6 +49,20 @@ def test_escape_stops_approval_speech_and_allows_typing(monkeypatch):
     monkeypatch.setattr(voice_assistant, "escape_pressed", lambda: True)
     monkeypatch.setattr("builtins.input", lambda prompt: "reject")
     assert assistant._ask_approval("Launch Chrome?") == "reject"
+
+
+def test_playback_error_is_safe_and_the_next_reply_can_play(monkeypatch, capsys):
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    play = Mock(side_effect=[OSError(r"Device error C:\private"), None])
+    assistant.tts = SimpleNamespace(speak=play)
+    monkeypatch.setattr(voice_assistant, "sleep", lambda _: None)
+    monkeypatch.setattr(voice_assistant, "escape_pressed", lambda: False)
+
+    assert assistant.speak("First reply") is False
+    assert assistant.speak("Second reply") is True
+    assert play.call_count == 2
+    output = capsys.readouterr().out
+    assert "Could not play speech" in output and r"C:\private" not in output
 
 
 def test_barge_in_terminates_piper_and_removes_partial_audio(tmp_path, monkeypatch):
@@ -112,7 +128,15 @@ def test_barge_in_aborts_only_the_active_output(tmp_path, monkeypatch):
             calls.append("close")
 
     monkeypatch.setattr(service, "_synthesize", synthesize)
-    monkeypatch.setattr(text_to_speech.sd, "RawOutputStream", OutputStream)
+    class CallbackStop(Exception):
+        pass
+
+    class PortAudioError(Exception):
+        pass
+
+    monkeypatch.setattr(text_to_speech, "get_audio", lambda: SimpleNamespace(
+        RawOutputStream=OutputStream, CallbackStop=CallbackStop, PortAudioError=PortAudioError,
+    ))
 
     service.speak("Read the notes.", stop_event=stop)
 

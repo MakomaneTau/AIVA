@@ -153,7 +153,8 @@ async def test_generate_stream_yields_only_text_without_tools(mock_stream):
 
 @pytest.mark.parametrize(
     "ending,error",
-    [([], "ended the chat stream before it completed"), ([{"error": "Model failed"}], "Model failed")],
+    [([], "ended the chat stream before it completed"),
+     ([{"error": "PRIVATE-CREDENTIAL"}], "Ollama could not complete the chat request.")],
     ids=["truncated", "upstream-error"],
 )
 async def test_generate_stream_rejects_incomplete_response(mock_stream, ending, error):

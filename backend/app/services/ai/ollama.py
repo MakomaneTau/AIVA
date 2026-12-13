@@ -3,9 +3,15 @@ from collections.abc import AsyncGenerator
 from contextlib import aclosing
 from typing import Any
 
+import anyio
 import httpx
 
+from app.core.chat_errors import AI_INCOMPLETE, IncompleteAIResponse
 from app.core.config import CHAT_CONTEXT_TOKENS, CHAT_REPLY_TOKENS, OLLAMA_URL, OLLAMA_MODEL
+
+
+class InvalidInventory(ValueError):
+    pass
 
 
 class OllamaService:
@@ -13,6 +19,32 @@ class OllamaService:
     def __init__(self):
         self.base_url = OLLAMA_URL.rstrip("/")
         self.model = OLLAMA_MODEL
+
+    async def model_inventory(self, timeout: float) -> set[str]:
+        """Read the installed model list without loading or pulling a model."""
+        with anyio.fail_after(timeout):
+            async with httpx.AsyncClient(timeout=timeout, trust_env=False) as client:
+                async with client.stream("GET", f"{self.base_url}/api/tags") as response:
+                    response.raise_for_status()
+                    body = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=8192):
+                        if len(body) + len(chunk) > 256 * 1024:
+                            raise InvalidInventory("The model inventory exceeds the probe size limit.")
+                        body.extend(chunk)
+        try:
+            data = json.loads(body)
+            model_rows = data.get("models") if isinstance(data, dict) else None
+            if not isinstance(model_rows, list):
+                raise ValueError
+            names = set()
+            for row in model_rows:
+                name = (row.get("name") or row.get("model")) if isinstance(row, dict) else None
+                if not isinstance(name, str) or not name.strip():
+                    raise ValueError
+                names.add(name)
+        except ValueError:
+            raise InvalidInventory("The model inventory could not be read.") from None
+        return names
 
     async def _send_chat_request(
         self,
@@ -38,8 +70,8 @@ class OllamaService:
 
             data = response.json()
 
-        if "error" in data:
-            raise RuntimeError(data["error"])
+        if not isinstance(data, dict) or "error" in data:
+            raise RuntimeError("Ollama could not complete the chat request.")
 
         message = data.get("message")
 
@@ -115,7 +147,7 @@ class OllamaService:
                         raise RuntimeError("Ollama returned an invalid chat stream.")
 
                     if "error" in data:
-                        raise RuntimeError(data["error"])
+                        raise RuntimeError("Ollama could not complete the chat request.")
 
                     message = data.get("message")
                     done = data.get("done") is True
@@ -127,4 +159,4 @@ class OllamaService:
                     if done:
                         return
 
-        raise RuntimeError("Ollama ended the chat stream before it completed.")
+        raise IncompleteAIResponse(AI_INCOMPLETE)

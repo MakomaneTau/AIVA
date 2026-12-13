@@ -1,12 +1,14 @@
 import json
 
 import anyio
-from fastapi import APIRouter
+from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
+from app.core.chat_errors import public_chat_error
 from app.schemas.approval import ApprovalDecisionRequest, ToolApproval
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.conversation import ConversationService
+from app.services.diagnostics import health_report
 from app.schemas.memory import MemoryCreate, MemoryUpdate
 from app.services.memory.memory_service import MemoryService
 
@@ -43,15 +45,24 @@ async def health_check():
     }
 
 
+@router.get("/health/details")
+async def health_details():
+    return await health_report(conversation_service.ai, conversation_service.tool_executor.registry)
+
+
 @router.post("/api/chat", response_model=ChatResponse, response_model_exclude_unset=True)
 async def chat(request: ChatRequest):
+    try:
+        return await conversation_service.chat(message=request.message, session_id=request.session_id)
+    except Exception as error:
+        _raise_chat_error(error)
 
-    result = await conversation_service.chat(
-        message=request.message,
-        session_id=request.session_id
-    )
 
-    return result
+def _raise_chat_error(error: Exception):
+    if isinstance(error, HTTPException) and error.status_code == 404 and error.detail == "Conversation not found":
+        raise error
+    status, message = public_chat_error(error)
+    raise HTTPException(status_code=status, detail=message) from None
 
 
 @router.get("/api/conversations")
@@ -92,16 +103,29 @@ async def stream_chat(request: ChatRequest):
         session_id=request.session_id,
     )
     # Start the turn before sending HTTP headers so invalid sessions can return 404.
-    first_event = await anext(events)
+    try:
+        first_event = await anext(events)
+    except Exception as error:
+        _raise_chat_error(error)
 
     async def event_generator():
         try:
             yield f"data: {json.dumps(first_event)}\n\n"
             async for event in events:
                 yield f"data: {json.dumps(event)}\n\n"
+                if event["type"] in ("done", "error"):
+                    break
+        except Exception as error:
+            _, message = public_chat_error(error)
+            failure = {"type": "error", "message": message, "session_id": first_event["session_id"]}
+            yield f"data: {json.dumps(failure)}\n\n"
         finally:
             with anyio.CancelScope(shield=True):
-                await events.aclose()
+                try:
+                    await events.aclose()
+                except Exception:
+                    # The connection may already be closed or a terminal event sent.
+                    pass
 
     return ChatStreamResponse(
         event_generator(),
