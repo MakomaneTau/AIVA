@@ -9,7 +9,8 @@
   "scripts": {
     "dev": "uvicorn app.main:app --reload --host 127.0.0.1 --port 8000",
     "voice": "python voice_assistant.py",
-    "test": "powershell.exe -NoProfile -Command \"& .\\.venv\\Scripts\\python.exe -m pytest -v -p no:cacheprovider --basetemp (Join-Path ([IO.Path]::GetTempPath()) ('aiva-pytest-' + [guid]::NewGuid())) tests; exit $LASTEXITCODE\""
+    "test": "powershell.exe -NoProfile -Command \"& .\\.venv\\Scripts\\python.exe -m pytest -v -p no:cacheprovider --basetemp (Join-Path ([IO.Path]::GetTempPath()) ('aiva-pytest-' + [guid]::NewGuid())) tests; exit $LASTEXITCODE\"",
+    "test:file": "node -e \"const path = require('node:path'); const temp = require('node:os').tmpdir(); const base = path.join(temp, 'aiva-pytest-' + require('node:crypto').randomUUID()); const python = path.join('.venv', process.platform === 'win32' ? 'Scripts/python.exe' : 'bin/python'); const result = require('node:child_process').spawnSync(python, ['-m', 'pytest', '-v', '--basetemp', base, ...process.argv.slice(1)], { stdio: 'inherit' }); if (result.error) throw result.error; process.exitCode = result.status ?? 1;\" --"
   },
   "keywords": [],
   "author": "",
