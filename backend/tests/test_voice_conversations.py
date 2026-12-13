@@ -1,4 +1,7 @@
 import json
+import sys
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 import httpx
 import pytest
@@ -106,3 +109,70 @@ def test_voice_starts_fresh_after_saved_conversation_is_deleted(voice_backend):
     assert len(model_calls) == 2
     transcript = client.get(f"/api/conversations/{restarted.session_id}").json()["messages"]
     assert [message["content"] for message in transcript] == ["Start the budget.", "Model reply"]
+
+
+@pytest.mark.parametrize("denied", ["Microphone", "Speakers"])
+def test_audio_check_is_opt_in_opens_both_devices_and_closes_successes(tmp_path, monkeypatch, capsys, denied):
+    import voice_assistant
+
+    class DeviceError(Exception):
+        pass
+
+    streams = {"Microphone": Mock(), "Speakers": Mock()}
+    calls = {name: Mock(return_value=stream) for name, stream in streams.items()}
+    calls[denied].side_effect = [DeviceError(r"Permission denied C:\private"), streams[denied]]
+    audio = SimpleNamespace(
+        PortAudioError=DeviceError,
+        InputStream=calls["Microphone"],
+        RawOutputStream=calls["Speakers"],
+    )
+    monkeypatch.setitem(sys.modules, "sounddevice", audio)
+    monkeypatch.setattr(voice_assistant, "AIVAVoiceAssistant", Mock(side_effect=AssertionError("Started voice chat")))
+    monkeypatch.setattr(voice_assistant, "SESSION_FILE", tmp_path / "session.json")
+    assert voice_assistant.main(["--check-audio"]) == 1
+    failed = capsys.readouterr().out
+    outcomes = dict(line.split(": ", 1) for line in failed.splitlines())
+    assert "permission" in outcomes[denied].lower()
+    other = "Speakers" if denied == "Microphone" else "Microphone"
+    assert "opened" in outcomes[other].lower()
+    assert r"C:\private" not in failed
+    assert voice_assistant.main(["--check-audio"]) == 0
+    assert audio.InputStream.call_count == audio.RawOutputStream.call_count == 2
+    assert streams[denied].mock_calls == [("close", (), {})]
+    assert streams[other].mock_calls == [("close", (), {}), ("close", (), {})]
+    assert not list(tmp_path.iterdir())
+
+
+def test_voice_can_retry_audio_and_accept_typed_chat(monkeypatch, capsys):
+    import voice_assistant
+
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.listen = Mock(side_effect=[OSError(r"Permission denied C:\private"), "The mic works"])
+    assistant.process_message = Mock(return_value="Text reply")
+    assistant.speak = Mock(return_value=False)
+    monkeypatch.setattr("builtins.input", Mock(side_effect=["", "Typed request", "", KeyboardInterrupt]))
+    assistant.run()
+    assert [call.args[0] for call in assistant.process_message.call_args_list] == ["Typed request", "The mic works"]
+    output = capsys.readouterr().out
+    assert "Type a message" in output and "Shutting down AIVA" in output
+    assert r"C:\private" not in output
+
+
+def test_voice_approval_and_stream_errors_hide_private_details(monkeypatch, capsys):
+    import voice_assistant
+
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.session_id = None
+    assistant.speak = Mock(return_value=True)
+    assistant.listen = Mock(side_effect=RuntimeError(r"Permission denied C:\private"))
+    monkeypatch.setattr("builtins.input", Mock(return_value="r"))
+    assert assistant._ask_approval("Run the action?") == "reject"
+
+    def respond(request):
+        return httpx.Response(200, text='data: {"type":"error","message":"PRIVATE-CREDENTIAL"}\n\n')
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as test_client:
+        monkeypatch.setattr(httpx, "stream", test_client.stream)
+        assert assistant.process_message("Hello") is None
+    output = capsys.readouterr().out
+    assert "C:\\private" not in output and "PRIVATE-CREDENTIAL" not in output
