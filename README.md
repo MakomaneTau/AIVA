@@ -1,15 +1,18 @@
 # AIVA
 
-AIVA is a local-first AI assistant that runs on your computer. It uses Ollama to generate replies and SQLite to save conversations so you can pick up where you left off. Milestone 1 adds a voice interface, saved memories, and a small set of computer tools.
+AIVA is a local-first AI assistant that uses Ollama for replies and SQLite for conversations, memories, and tool approvals.
 
 | Branch | What's available |
 | --- | --- |
-| [`main`](https://github.com/MakomaneTau/AIVA/tree/main) | Text chat over a FastAPI API, with conversation history stored in SQLite. |
-| [`development`](https://github.com/MakomaneTau/AIVA/tree/development) | Text and voice chat, streaming responses, conversation recall, explicit memory, and tool approvals. |
+| [`main`](https://github.com/MakomaneTau/AIVA/tree/main) | Milestone 1 backend with text chat, streaming, the Windows voice CLI, saved conversations and memories, and tool approvals. |
+| [`development`](https://github.com/MakomaneTau/AIVA/tree/development) | The same Milestone 1 backend at the refs checked for this update. |
+| `feat/failure-handling` | Proposed Milestone 1.1 changes in this checkout. Deterministic recall, detailed health checks, audio recovery, opt-in timing, restart recovery, and the live Ollama test are branch-specific until merged. |
+
+The instructions below describe this checkout. The [current validation report](documentation/content/testing.md#current-validation) records the tested environment and outstanding Windows checks.
 
 ## Quick start
 
-The commands below use Windows PowerShell and Python 3.12. Install [Git](https://git-scm.com/downloads) and [Python](https://www.python.org/downloads/).
+The commands below use Windows PowerShell and Python 3.13. The current branch was tested with Python 3.13.6. Install [Git](https://git-scm.com/downloads) and [Python](https://www.python.org/downloads/).
 
 ### 1. Install Ollama and download the model
 
@@ -31,17 +34,17 @@ git clone https://github.com/MakomaneTau/AIVA.git
 Set-Location AIVA
 ```
 
-To try Milestone 1, run `git switch development` before installing dependencies. Then run these commands from the repository root.
+Use the checkout for the branch you intend to run. From the repository root, install the backend dependencies.
 
 ```powershell
 Set-Location backend
-py -3.12 -m venv .venv
+py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
 ### 3. Configure and start the API
 
-Create a file named `.env` inside `backend/` with these settings. Set `OLLAMA_URL` explicitly because the current `main` branch has a malformed default URL.
+The defaults below work when Ollama runs locally on its standard port. To override them, set environment variables or create `backend/.env`.
 
 ```dotenv
 OLLAMA_URL=http://localhost:11434
@@ -71,7 +74,7 @@ $followUp = Invoke-RestMethod -Method Post -Uri $chatUrl -ContentType 'applicati
 $followUp.response
 ```
 
-The first request starts a conversation. The second sends its `session_id` so AIVA can load the earlier messages. If the health check works but chat fails, check that Ollama is running and `ollama list` shows the configured model.
+The first request starts a conversation. The second sends its `session_id` so AIVA can load the earlier messages. Send the same JSON body to `POST /api/chat/stream` for server-sent events. If the health check works but chat fails, check that Ollama is running and `ollama list` shows the configured model.
 
 ## Diagnostics
 
@@ -93,7 +96,7 @@ Each check includes a status and reason, with a next action when applicable. `re
 
 ## Voice assistant
 
-On `development`, leave the API running and open a second PowerShell window in `backend/`. With a microphone and speakers or headphones connected, run the voice CLI.
+Leave the API running and open a second PowerShell window in `backend/`. With a microphone and speakers or headphones connected, run the voice CLI.
 
 ```powershell
 .\.venv\Scripts\python.exe voice_assistant.py
@@ -101,7 +104,7 @@ On `development`, leave the API running and open a second PowerShell window in `
 
 With the virtual environment active and npm installed, you can also run `npm run dev` to start the API and `npm run voice` to start the CLI.
 
-Press **Enter**, speak, and pause. Faster Whisper transcribes your speech, the backend sends the prompt to Ollama, and Piper reads the reply aloud. The first transcription may download the Faster Whisper `base` model. The Piper voice model and its config are included in `backend/`. You can also type a message at the prompt. If voice input fails, type a message or press **Enter** to retry. If playback fails, the reply is still printed.
+Press **Enter**, speak, and pause. Faster Whisper transcribes your speech, the backend sends the prompt to Ollama, and Piper reads the reply aloud. Whisper defaults to `base`, which the first transcription may download. Set `AIVA_WHISPER_MODEL` to a local model directory to use those assets. Piper uses `en_GB-southern_english_female-low` and its matching config in `backend/`. You can also type a message at the prompt. If voice input fails, type a message or press **Enter** to retry. If playback fails, the reply is still printed.
 
 To check device access locally, run the command below from `backend`. It opens and closes the default input and output streams separately, without starting either stream, storing audio, or sending audio to the API. Exit code `0` means both streams opened and closed, `1` means at least one check failed, and `130` means you cancelled the check.
 
@@ -122,6 +125,8 @@ To check device access locally, run the command below from `backend`. It opens a
 AIVA can read system information and inspect files inside the repository's `workspace/` folder. Actions such as modifying workspace files or launching an allow-listed app require approval.
 
 “Pending approvals” also shows actions whose execution started without a saved result. If an outcome is unconfirmed, verify the target before requesting the action again. The action may still be running, or it may have stopped before saving its result. AIVA keeps the execution claim after a restart and prevents a second execution of that approval.
+
+For a manual restart check, use a scratch checkout and a disposable `DATABASE_PATH`. Leave a harmless folder request pending, close the CLI and backend normally, and restart them with the same database and `backend/active_session.json`. Type `pending approvals`, confirm the request is still in the original chat, and reject it. Verify the folder was never created. Automated restart tests use isolated databases, session pointers, and fake actions to cover interruption before and after a side effect.
 
 During a voice turn, AIVA gives up after two seconds without microphone blocks or five seconds without playback progress. Piper synthesis has a two-minute limit. If speaking or listening fails during an approval, use the keyboard to approve, reject, or leave it pending.
 
@@ -145,35 +150,51 @@ To emit one JSON timing record per line on stderr, set `$env:AIVA_TIMINGS = '1'`
 | `first_audio_ms` | End of capture or typed submission to the first output buffer submission. `first_audio_source` is `software_buffer_submission`, a software estimate of audible onset. Device buffering and physical playback latency are outside the measurement. |
 | `voice_total_ms` | End of capture or typed submission to playback completion, cancellation, or failure. For a text-only turn, it ends when the CLI handles the reply. The post-playback pause is outside the measurement. |
 
-The records contain timing metadata and correlation IDs. HTTP response bodies and SSE event shapes stay the same.
+The records contain timing metadata and correlation IDs. HTTP response bodies and SSE event shapes stay the same. A turn with a spoken approval and later outcome playback can include the time spent waiting for a decision. When a turn plays multiple messages, the last playback stage sets the reported voice status.
 
 ## Repository layout
 
 | Path | Purpose |
 | --- | --- |
 | `backend/app/` | FastAPI routes, Ollama integration, SQLite persistence, and assistant services. |
-| `backend/voice_assistant.py` | Voice CLI on `development`. |
-| `backend/tests/` | Automated backend and voice tests on `development`. |
-| `documentation/content/` | Milestone 1 documentation source on `development`. |
-| `documentation/site/` | Generated static documentation on `development`. |
+| `backend/voice_assistant.py` | Windows voice CLI. |
+| `backend/tests/` | Automated backend and voice tests. |
+| `documentation/content/` | Documentation sources, including the historical Milestone 1 report. |
+| `documentation/site/` | Generated static documentation. |
 
 ## Tests
 
-From `backend/` on `development`, run the automated suite. The two standalone scripts let you check the microphone and speech output separately.
+From `backend/`, run the offline suite. Setting a disposable `DATABASE_PATH` also isolates the default database path. Tests that write state use temporary SQLite databases, workspaces, and session files. The suite substitutes the Ollama service and physical audio devices in ordinary tests.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest tests
+$env:DATABASE_PATH = Join-Path ([IO.Path]::GetTempPath()) ('aiva-tests-' + [guid]::NewGuid() + '.db')
+.\.venv\Scripts\python.exe -m pytest -q -ra tests
+```
+
+The live smoke test is skipped by default. With an installed local model and a loopback `OLLAMA_URL`, opt in explicitly.
+
+```powershell
+$env:AIVA_LIVE_OLLAMA = '1'
+.\.venv\Scripts\python.exe -m pytest -q -ra tests/test_live_ollama.py
+Remove-Item Env:AIVA_LIVE_OLLAMA
+```
+
+The enabled test fails with a diagnostic if the runtime or configured model is unavailable. It calls Ollama through both chat endpoints, checks session continuity and persisted messages, and blocks local tool execution. It uses FastAPI's TestClient and covers text and SSE. Physical audio and OS key handling are separate checks.
+
+Run the standalone input and output scripts when you want to test physical audio.
+
+```powershell
 .\.venv\Scripts\python.exe test_voice.py
 .\.venv\Scripts\python.exe test_tts.py
 ```
 
 ## Documentation
 
-The [Milestone 1 documentation](https://github.com/MakomaneTau/AIVA/tree/development/documentation) covers setup, architecture, API routes, voice commands, and tool approvals. To update it, edit the Markdown in `documentation/content/` on `development` and regenerate the site from the repository root.
+The [Milestone 1 documentation](documentation/content/index.md) covers setup, architecture, API routes, voice commands, and tool approvals at its historical snapshot. Edit the Markdown in `documentation/content/` and regenerate the site from the repository root.
 
 ```powershell
-py -3.12 -m pip install -r documentation/requirements-docs.txt
-py -3.12 documentation/tools/build_site.py
+.\backend\.venv\Scripts\python.exe -m pip install -r documentation/requirements-docs.txt
+.\backend\.venv\Scripts\python.exe documentation/tools/build_site.py
 ```
 
-Commit the Markdown and the regenerated site together. For GitHub Pages, the workflow should upload `documentation/site` from the repository root. That directory contains the site's `index.html`.
+Review the source and generated changes together. The generated site entry point is `documentation/site/index.html`.
