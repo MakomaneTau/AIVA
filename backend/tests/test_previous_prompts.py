@@ -12,14 +12,17 @@ from app.services.conversation_history import ConversationHistory
 @pytest.mark.parametrize("stream", [False, True])
 def test_previous_prompts(tmp_path, monkeypatch, stream):
     monkeypatch.setattr(connection, "DATABASE_PATH", str(tmp_path / "history.db"))
+    model_calls = []
 
     async def ordinary_reply(messages, tools):
+        model_calls.append(messages[-1]["content"])
         body = "Ordinary reply"
         if messages[-1]["content"] == "What did we schedule?":
             body = "Status update. " * 100 + "The observatory maintenance window starts at dawn."
         return {"role": "assistant", "content": body}
 
     async def ordinary_stream(messages, tools):
+        model_calls.append(messages[-1]["content"])
         yield {"role": "assistant", "content": "Ordinary reply"}
 
     monkeypatch.setattr(routes.conversation_service.ai, "generate_response_with_tools", ordinary_reply)
@@ -46,6 +49,7 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
 
         answer = ask("Hey Eva, can you get the chats from the other previous messages?")
         assert answer.splitlines()[1:] == ["1. First saved prompt", "2. Second saved prompt"]
+        assert ask("Previous prompts.").splitlines()[1:] == answer.splitlines()[1:]
         messages = client.get(f"/api/conversations/{active}").json()["messages"]
         assert messages[-1]["content"] == answer
         chat("Another saved title")
@@ -68,7 +72,13 @@ def test_previous_prompts(tmp_path, monkeypatch, stream):
         song_request = "Um, do you remember that song that I asked you to solve, what was it?"
         for _ in range(2):
             assert "couldn’t find a saved prompt" in ask(song_request)
+        assert model_calls == [
+            "First saved prompt", "Second saved prompt", "Active prompt", "Another saved title",
+            "Explain quantum computing in plain language", "What did we schedule?",
+        ]
         assert ask("Explain the previous conversation feature") == "Ordinary reply"
+        assert ask("Explain how previous prompts work") == "Ordinary reply"
+        assert model_calls[-2:] == ["Explain the previous conversation feature", "Explain how previous prompts work"]
 
 
 def test_history_retrieval_pairs_streamed_turns_and_skips_command_echoes(tmp_path, monkeypatch):
