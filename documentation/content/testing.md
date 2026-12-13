@@ -35,3 +35,33 @@ The suite exercises HTTP contracts, SQLite history and memory, context trimming,
 .\.venv\Scripts\python.exe test_voice.py
 .\.venv\Scripts\python.exe test_tts.py
 ```
+
+## Current validation
+
+On 13 December 2026, validation ran on `feat/failure-handling` at `4a9456fc81b73f7ad7fcde78a655396eb5eaef8e` with uncommitted Task 6 changes. The environment was Windows 11 build 26300 on AMD64, Python 3.13.6, pytest 9.2.0, FastAPI 0.165.0, and HTTPX 0.29.0. The live check used Ollama 0.40.22 at `http://localhost:11434` and the installed `gemma4:e2b` model.
+
+Run from `backend` in Windows PowerShell. The elapsed times are the pytest-reported durations.
+
+```powershell
+Remove-Item Env:AIVA_LIVE_OLLAMA -ErrorAction SilentlyContinue
+$env:DATABASE_PATH = Join-Path ([IO.Path]::GetTempPath()) ('aiva-task6-offline-' + [guid]::NewGuid() + '.db')
+.\.venv\Scripts\python.exe -m pytest -q -ra -p no:cacheprovider tests
+
+$env:AIVA_LIVE_OLLAMA = '1'
+.\.venv\Scripts\python.exe -m pytest -q -ra -p no:cacheprovider tests/test_live_ollama.py
+$env:DATABASE_PATH = Join-Path ([IO.Path]::GetTempPath()) ('aiva-task6-online-' + [guid]::NewGuid() + '.db')
+.\.venv\Scripts\python.exe -m pytest -q -ra -p no:cacheprovider tests
+Remove-Item Env:AIVA_LIVE_OLLAMA
+```
+
+| Check | Result | Elapsed |
+| --- | --- | --- |
+| Default offline suite | 252 passed and 1 skipped. The skipped test requires `AIVA_LIVE_OLLAMA=1`. | 32.11 s |
+| Live Ollama check | 1 passed. Both chat endpoints made real generation requests. The streamed reply followed `session → token(s) → done` and both turns were persisted under the same session ID. | 19.98 s |
+| Full suite with live Ollama enabled | 253 passed and 0 skipped. | 41.47 s |
+
+With the flag enabled, the same single-test command rejected a non-loopback URL (`http://192.0.2.1:11434`, 1.33 s), reported an unreachable local endpoint (`http://127.0.0.1:1`, 3.38 s), and reported an absent configured model (`aiva-deliberately-missing-integration-test:latest`, 1.72 s). Each run intentionally exited with a test failure and the corresponding diagnostic.
+
+The live test uses FastAPI TestClient and real loopback HTTP to Ollama. It creates a disposable SQLite database and workspace, blocks tool execution, and checks the model request payloads without requiring specific response wording. The automated restart checks launch fresh processes with temporary state and simulated action interruptions.
+
+Physical microphone and speaker behavior, device loss and permissions, Esc and Ctrl+C on the native console, and end-to-end voice approval after a normal desktop restart remain pending for this candidate. The reported first-audio time estimates buffer submission. A voice turn can include approval decision time, and later playback can overwrite an earlier playback status in the same turn. Verify the manual Windows workflows and review those timing limits before marking Milestone 1.1 complete.
