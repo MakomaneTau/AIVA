@@ -1,21 +1,20 @@
 ## 1. Prepare the machine
 
-Use Windows PowerShell, Git, Python 3.11 or newer, Ollama, and a working microphone and speaker. The test run recorded in this guide used Python 3.12 on Linux. Windows is the target for the full CLI workflow and app launcher. Node.js and npm are optional script runners. The assistant and API execute in Python.
+Install [Git](https://git-scm.com/downloads), [Python 3.13](https://www.python.org/downloads/), [Node.js](https://nodejs.org/), and [Ollama](https://ollama.com/download/windows). Use PowerShell on Windows. For voice chat, connect a microphone and speakers or headphones.
 
 Milestone 1 uses Ollama’s `gemma4:e2b` by default. The initial design used `qwen2.5:3b` as a starter model. Start with the current default, since tool calling depends on model support and behavior. Install Ollama and make sure its local service is running. [Ollama downloads](https://ollama.com/download) · [Gemma 4 model tags](https://ollama.com/library/gemma4/tags).
 
-## 2. Check out the documented commit
+## 2. Set up the Python environment
 
 ```powershell
 git clone https://github.com/MakomaneTau/AIVA.git
-Set-Location AIVA
-git switch --detach {{sha}}
-Set-Location backend
-py -3.12 -m venv .venv
-.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+cd AIVA/backend
+py -3.13 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install -r requirements.txt
 ```
 
-Use your installed supported Python version in the `py` command. Running the venv’s Python directly also works when PowerShell blocks activation scripts. Run the backend and CLI commands from `AIVA/backend` so their relative paths are predictable. The requirements file repeats three package entries and leaves versions unpinned. [Dependencies]({{src:backend/requirements.txt}}) · [npm scripts]({{src:backend/package.json}}).
+Run the commands from `AIVA/backend` with the virtual environment active in each terminal. These instructions follow `backend/package.json` in your checkout. See the historical Milestone 1 snapshot at {{commit}}.
 
 ## 3. Prepare Ollama and optional settings
 
@@ -38,7 +37,7 @@ AIVA_CONTEXT_TOKENS=8192
 ## 4. Start the API and send a message
 
 ```powershell
-.\.venv\Scripts\python.exe -m uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+npm.cmd run dev
 ```
 
 In a second PowerShell window, check health and create a chat. Health reports that FastAPI responded. The chat request exercises the Ollama connection.
@@ -56,19 +55,37 @@ Open `http://127.0.0.1:8000/docs` for interactive API docs. Reuse `$chat.session
 
 ## 5. Start the voice CLI
 
-From `AIVA/backend` in another PowerShell window, run the following command. If you activated the venv and have npm installed, `npm run voice` is the equivalent wrapper. Press Enter, speak, and pause so the detector can finish the utterance.
+Keep the API running. In a second PowerShell window, go to `AIVA/backend` and activate the virtual environment. Type a message, or press Enter, speak, and pause.
 
 ```powershell
-.\.venv\Scripts\python.exe voice_assistant.py
+.\.venv\Scripts\Activate.ps1
+npm.cmd run voice
 ```
 
 On first use, Faster Whisper may download the English transcription model files for `base` if they are uncached. The selected Piper voice’s `.onnx` file and companion `.onnx.json` are tracked under `backend/`. The CLI sends requests to `127.0.0.1:8000` and saves the active chat ID in `backend/active_session.json`. File tools use `AIVA/workspace/`. For the first read-only file test, create that folder in the checkout and put a harmless text file inside it. [Voice entry point]({{src:backend/voice_assistant.py}}) · [File path handling]({{src:backend/app/services/tools/file_system_tools.py}}).
+
+To check access to the default microphone and speakers, run `npm.cmd run voice -- --check-audio`. See the [testing guide](testing.html#run-the-automated-suite) for full-suite and individual-test commands.
+
+## macOS
+
+Install Python 3.13 and Node.js, start [Ollama for macOS](https://ollama.com/download/mac), and run these commands in Terminal from the repository root.
+
+```bash
+ollama pull gemma4:e2b
+cd backend
+python3.13 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+npm run dev
+```
+
+For voice, activate the environment in a second terminal in `backend/` and run `npm run voice`. Voice still needs macOS validation. The `Esc` playback shortcut and application launcher are Windows-specific.
 
 ## Troubleshooting
 
 | Symptom | Check |
 | --- | --- |
-| Python import fails or npm launches the wrong interpreter | Call the venv’s `python.exe` directly and reinstall the requirements with it. |
+| Python import fails or npm launches the wrong interpreter | Activate `.venv` and run `python -m pip install -r requirements.txt`. If PowerShell blocks activation, use `cmd.exe` in `backend/` and run `.venv\Scripts\activate.bat`. |
 | Health works but chat fails | Verify Ollama is running and the configured tag appears in `/api/tags`. Check model availability and capacity on the machine. |
 | Voice cannot connect | The CLI expects FastAPI on `127.0.0.1:8000`. Start the backend in a separate terminal. |
 | Microphone produces silence or a PortAudio error | Check Windows microphone access, selected input, and support for mono 16 kHz capture. The first mic wait is about ten seconds. |

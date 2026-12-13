@@ -1,12 +1,30 @@
 ## Run the automated suite
 
-From `AIVA/backend` on Windows, run the tests in `tests/`. This keeps the standalone microphone and speaker checks separate from pytest. The npm `test` script wraps pytest in Windows PowerShell and creates a unique temporary path for its fixtures.
+From `AIVA/backend` in Windows PowerShell, set a disposable SQLite path, then choose the full suite, one file, or one test.
 
 ```powershell
-.\.venv\Scripts\python.exe -m pytest -v -p no:cacheprovider tests
+$env:DATABASE_PATH = Join-Path ([IO.Path]::GetTempPath()) ("aiva-tests-" + [guid]::NewGuid() + ".db")
+
+npm.cmd test
+npm.cmd run test:file -- tests/test_memory_commands.py
+npm.cmd run test:file -- tests/test_file_system_tools.py::test_list_directory
 ```
 
-The suite exercises HTTP contracts, SQLite history and memory, context trimming, model streaming, workspace tools, approval decisions and voice behavior. Many tests substitute Ollama, audio devices, and application launches. They verify backend and CLI logic without needing a live model or an actual microphone. [Test inventory](reference.html#automated-tests) · [API integration tests]({{tree:backend/tests/conversation_tools_e2e}}).
+Both npm scripts create a fresh pytest temporary directory. The full-suite wrapper `npm test` uses Windows PowerShell. On macOS, pass `tests` to the cross-platform `test:file` script from `backend/`.
+
+```bash
+DATABASE_PATH="$(mktemp -d)/aiva-tests.db" npm run test:file -- tests
+```
+
+The default suite uses simulated Ollama and audio devices. To run the optional live check on Windows, start local Ollama with the configured model, then run the following in the same PowerShell session.
+
+```powershell
+$env:AIVA_LIVE_OLLAMA = '1'
+npm.cmd run test:file -- tests/test_live_ollama.py
+Remove-Item Env:AIVA_LIVE_OLLAMA
+```
+
+See the [test inventory](reference.html#automated-tests) for suite coverage.
 
 ## Results for this snapshot
 
@@ -40,7 +58,7 @@ The suite exercises HTTP contracts, SQLite history and memory, context trimming,
 
 On 13 December 2026, validation ran on `feat/failure-handling` at `4a9456fc81b73f7ad7fcde78a655396eb5eaef8e` with uncommitted Task 6 changes. The environment was Windows 11 build 26300 on AMD64, Python 3.13.6, pytest 9.2.0, FastAPI 0.165.0, and HTTPX 0.29.0. The live check used Ollama 0.40.22 at `http://localhost:11434` and the installed `gemma4:e2b` model.
 
-Run from `backend` in Windows PowerShell. The elapsed times are the pytest-reported durations.
+The commands below record how that validation was run from `backend` in Windows PowerShell. The elapsed times are the pytest-reported durations.
 
 ```powershell
 Remove-Item Env:AIVA_LIVE_OLLAMA -ErrorAction SilentlyContinue
