@@ -298,13 +298,17 @@ class AIVAVoiceAssistant:
     def _review_pending(self):
         if not self.session_id:
             return "There is no active conversation."
-        url = f"{API_URL}/api/conversations/{self.session_id}/approvals/pending"
+        url = f"{API_URL}/api/conversations/{self.session_id}/approvals"
         try:
-            response = httpx.get(url, timeout=10)
-            response.raise_for_status()
-            pending = [ToolApproval.model_validate(item) for item in response.json()]
-            if any(item.session_id != self.session_id or item.status != "pending" for item in pending):
-                raise ValueError("Unexpected pending approval.")
+            unconfirmed = self._list_approvals(f"{url}/unconfirmed", "executing")
+        except (httpx.HTTPError, ValueError, TypeError):
+            print("I couldn't retrieve unconfirmed approval outcomes.")
+        else:
+            for approval in unconfirmed:
+                print(f"Outcome unconfirmed. {approval.action_details['prompt']}")
+                print("The action may still be running. Verify the target before requesting it again.")
+        try:
+            pending = self._list_approvals(f"{url}/pending", "pending")
         except (httpx.HTTPError, ValueError, TypeError):
             return "I couldn't retrieve pending approvals."
         if not pending:
@@ -312,6 +316,14 @@ class AIVAVoiceAssistant:
         for number, approval in enumerate(pending, 1):
             print(f"Request {number} of {len(pending)}. Expires at {approval.expires_at.astimezone():%H:%M:%S}.")
             self._decide_approval(approval)
+
+    def _list_approvals(self, url: str, status: str) -> list[ToolApproval]:
+        response = httpx.get(url, timeout=10)
+        response.raise_for_status()
+        approvals = [ToolApproval.model_validate(item) for item in response.json()]
+        if any(item.session_id != self.session_id or item.status != status for item in approvals):
+            raise ValueError("Unexpected approval in review response.")
+        return approvals
 
     def _ask_approval(self, prompt: str) -> str | None:
         print(prompt, flush=True)

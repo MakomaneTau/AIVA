@@ -121,6 +121,8 @@ To check device access locally, run the command below from `backend`. It opens a
 
 AIVA can read system information and inspect files inside the repository's `workspace/` folder. Actions such as modifying workspace files or launching an allow-listed app require approval.
 
+“Pending approvals” also shows actions whose execution started without a saved result. If an outcome is unconfirmed, verify the target before requesting the action again. The action may still be running, or it may have stopped before saving its result. AIVA keeps the execution claim after a restart and prevents a second execution of that approval.
+
 During a voice turn, AIVA gives up after two seconds without microphone blocks or five seconds without playback progress. Piper synthesis has a two-minute limit. If speaking or listening fails during an approval, use the keyboard to approve, reject, or leave it pending.
 
 The battery tests mock the platform battery API, and the audio recovery tests simulate device and subprocess failures. Physical device removal, operating system permission prompts, and driver behavior during native stream open, start, and close still require platform checks.

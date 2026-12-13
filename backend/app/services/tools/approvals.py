@@ -136,6 +136,18 @@ class ToolApprovalService:
             )
             return [self._from_row(row) for row in rows]
 
+    def unconfirmed(self, session_id: str) -> list[ToolApproval]:
+        """Return claims with no saved result, including work that may still be running."""
+        with get_db_connection() as connection:
+            if not connection.execute("SELECT 1 FROM conversations WHERE id = ?", (session_id,)).fetchone():
+                raise HTTPException(status_code=404, detail="Conversation not found")
+            rows = connection.execute(
+                """SELECT * FROM tool_approvals WHERE session_id = ? AND status = 'executing' AND result IS NULL
+                   ORDER BY decided_at, rowid""",
+                (session_id,),
+            )
+            return [self._from_row(row) for row in rows]
+
     def decide(self, session_id: str, approval_id: str, decision: ApprovalDecision) -> ToolApproval:
         with get_db_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")

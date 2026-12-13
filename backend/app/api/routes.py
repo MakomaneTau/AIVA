@@ -89,6 +89,11 @@ def pending_tool_approvals(session_id: str):
     return conversation_service.approvals.pending(session_id)
 
 
+@router.get("/api/conversations/{session_id}/approvals/unconfirmed", response_model=list[ToolApproval])
+def unconfirmed_tool_approvals(session_id: str):
+    return conversation_service.approvals.unconfirmed(session_id)
+
+
 @router.post(
     "/api/conversations/{session_id}/approvals/{approval_id}/decision",
     response_model=ToolApproval,
