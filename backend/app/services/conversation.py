@@ -6,6 +6,7 @@ import anyio
 from fastapi import HTTPException
 
 from app.core.chat_errors import public_chat_error
+from app.core.timings import get_timings, measure
 from app.core.config import OLLAMA_MODEL
 from app.core.system_prompt import AIVA_SYSTEM_PROMPT
 from app.database.connection import get_db_connection, get_messages, insert_messages, next_message_boundary
@@ -176,10 +177,11 @@ class ConversationService:
             request_messages = fit_model_request(messages, self.ollama_tools)
             if request_messages is None:
                 return CONTEXT_LIMIT_REPLY
-            assistant_message = await self.ai.generate_response_with_tools(
-                messages=request_messages,
-                tools=self.ollama_tools,
-            )
+            with measure("model"):
+                assistant_message = await self.ai.generate_response_with_tools(
+                    messages=request_messages,
+                    tools=self.ollama_tools,
+                )
 
             tool_calls = assistant_message.get("tool_calls") or []
 
@@ -500,6 +502,7 @@ class ConversationService:
         await anyio.lowlevel.checkpoint()
 
         content = []
+        timings = get_timings()
 
         try:
             try:
@@ -513,18 +516,21 @@ class ConversationService:
                             break
                         thinking = []
                         tool_calls = []
-                        chunks = self.ai.generate_stream_with_tools(request_messages, self.ollama_tools)
-                        try:
-                            async for chunk in chunks:
-                                tool_calls.extend(chunk.get("tool_calls") or [])
-                                if chunk.get("thinking"):
-                                    thinking.append(chunk["thinking"])
-                                if token := chunk.get("content"):
-                                    content.append(token)
-                                    yield {"type": "token", "content": token, "session_id": session_id}
-                        finally:
-                            with anyio.CancelScope(shield=True):
-                                await chunks.aclose()
+                        with measure("model"):
+                            chunks = self.ai.generate_stream_with_tools(request_messages, self.ollama_tools)
+                            try:
+                                async for chunk in chunks:
+                                    tool_calls.extend(chunk.get("tool_calls") or [])
+                                    if chunk.get("thinking"):
+                                        thinking.append(chunk["thinking"])
+                                    if token := chunk.get("content"):
+                                        if timings and isinstance(token, str) and token.strip():
+                                            timings.mark_model_text()
+                                        content.append(token)
+                                        yield {"type": "token", "content": token, "session_id": session_id}
+                            finally:
+                                with anyio.CancelScope(shield=True):
+                                    await chunks.aclose()
 
                         assistant = {"role": "assistant", "content": "".join(content)}
                         if not tool_calls:

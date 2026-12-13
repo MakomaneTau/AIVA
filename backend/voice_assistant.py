@@ -4,6 +4,7 @@ import json
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextvars import copy_context
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Event
@@ -16,6 +17,7 @@ import httpx
 
 from app.core import config
 from app.core.chat_errors import AI_TIMEOUT, CHAT_FAILED, PUBLIC_CHAT_ERRORS
+from app.core.timings import TURN_HEADER, get_timings, voice_turn
 from app.schemas.approval import ToolApproval
 from app.services.voice.audio import SAMPLE_RATE, check_audio_access
 from app.services.voice.speech_to_text import SpeechToTextService
@@ -59,6 +61,11 @@ def chat_events(response: httpx.Response) -> Iterator[dict]:
 def approval_failure(result: dict) -> str | None:
     notice = result.get("error")
     return notice if isinstance(notice, str) and notice in SAFE_APPROVAL_FAILURES else None
+
+
+def timing_request_options() -> dict:
+    timings = get_timings()
+    return {"headers": {TURN_HEADER: timings.turn_id}} if timings else {}
 
 
 class AIVAVoiceAssistant:
@@ -125,6 +132,7 @@ class AIVAVoiceAssistant:
 
     def listen(self):
         detector = VoiceActivityDetector()
+        timings = get_timings()
 
         with self.stt.open_microphone() as mic:
             deadline = monotonic() + 10
@@ -141,6 +149,8 @@ class AIVAVoiceAssistant:
                 started = started or onset
 
                 if audio is not None:
+                    if timings:
+                        timings.mark_capture_end()
                     break
             else:
                 return ""
@@ -153,6 +163,8 @@ class AIVAVoiceAssistant:
             answer = self._review_pending()
             if answer:
                 print(f"AIVA: {answer}")
+                if timings := get_timings():
+                    timings.mark_first_text()
             return answer
         try:
             try:
@@ -185,12 +197,15 @@ class AIVAVoiceAssistant:
                 print(f"The API could not accept the message (HTTP {error.response.status_code}). Try again.")
         except (ValueError, KeyError, AttributeError, TypeError):
             print("\nCould not read the chat stream. Try again.")
+        if timings := get_timings():
+            timings.finish_voice_stage("error")
         return None
 
     def _stream_message(self, message):
         answer_parts = []
         displaying_text = False
         approval = None
+        timings = get_timings()
 
         with httpx.stream(
             "POST",
@@ -200,6 +215,7 @@ class AIVAVoiceAssistant:
                 "session_id": self.session_id,
             },
             timeout=180.0,
+            **timing_request_options(),
         ) as response:
             if not response.is_success:
                 response.read()
@@ -228,6 +244,8 @@ class AIVAVoiceAssistant:
                         print("\nAIVA: ", end="", flush=True)
                         displaying_text = True
                     print(content, end="", flush=True)
+                    if timings and content.strip():
+                        timings.mark_first_text()
                     answer_parts.append(content)
                     continue
 
@@ -254,11 +272,15 @@ class AIVAVoiceAssistant:
                     case "error":
                         notice = event.get("message")
                         print(notice if isinstance(notice, str) and notice in PUBLIC_CHAT_ERRORS else CHAT_FAILED)
+                        if timings:
+                            timings.finish_voice_stage("error")
                         return None
                     case "done":
                         break
             else:
                 print("\nThe chat stream ended before the response finished.")
+                if timings:
+                    timings.finish_voice_stage("error")
                 return None
 
         if approval is not None:
@@ -286,6 +308,8 @@ class AIVAVoiceAssistant:
 
     def _ask_approval(self, prompt: str) -> str | None:
         print(prompt, flush=True)
+        if timings := get_timings():
+            timings.mark_first_text()
         if self.speak(f"{prompt} Say I approve, or no thank you."):
             print("Listening for your decision...", flush=True)
             try:
@@ -318,6 +342,8 @@ class AIVAVoiceAssistant:
             print("Enter a to approve, r to reject, or s to skip.")
 
     def _decide_approval(self, approval: ToolApproval):
+        if timings := get_timings():
+            timings.link_approval(approval.approval_id)
         for action in approval.actions():
             if action.tool_name in ("create_file", "edit_file"):
                 print(f"Proposed contents for {action.arguments['path']}:")
@@ -330,7 +356,7 @@ class AIVAVoiceAssistant:
 
         url = f"{API_URL}/api/conversations/{approval.session_id}/approvals/{approval.approval_id}/decision"
         try:
-            response = httpx.post(url, json={"decision": decision}, timeout=30.0)
+            response = httpx.post(url, json={"decision": decision}, timeout=30.0, **timing_request_options())
             response.raise_for_status()
             recorded = ToolApproval.model_validate(response.json())
             if (recorded.approval_id, recorded.session_id) != (approval.approval_id, approval.session_id):
@@ -388,16 +414,19 @@ class AIVAVoiceAssistant:
 
     def speak(self, text: str) -> bool:
         stop = Event()
+        timings = get_timings()
+        status = "success"
         print("AIVA is replying. Press Esc to stop this reply or Ctrl+C to quit.")
 
         try:
             with ThreadPoolExecutor(max_workers=1) as pool:
                 try:
-                    reply = pool.submit(self.tts.speak, text, stop_event=stop)
+                    reply = pool.submit(copy_context().run, self.tts.speak, text, stop_event=stop)
                     # Ctrl+C also interrupts npm. Let it unwind the entire CLI.
                     while not reply.done():
                         if escape_pressed():
                             print("\nStopping reply.")
+                            status = "cancelled"
                             return False
                         wait([reply], timeout=0.05)
                     reply.result()
@@ -405,9 +434,16 @@ class AIVAVoiceAssistant:
                     # Signal Piper before the executor waits for its worker.
                     stop.set()
 
+        except KeyboardInterrupt:
+            status = "cancelled"
+            raise
         except Exception:
+            status = "error"
             print("Could not play speech. Check the Piper voice and audio output, or continue with text.")
             return False
+        finally:
+            if timings:
+                timings.finish_voice_stage(status)
 
         # Give the speaker output a moment to decay before the next prompt.
         sleep(0.3)
@@ -432,37 +468,40 @@ class AIVAVoiceAssistant:
             while True:
 
                 user_message = input("Message (or press ENTER to speak): ").strip()
-                if not user_message:
-                    print("\nAIVA is listening...")
-                    try:
-                        user_message = self.listen()
-                    except Exception:
-                        print("Could not use voice input. Type a message or press Enter to try again.")
+                with voice_turn(typed=bool(user_message)):
+                    if not user_message:
+                        print("\nAIVA is listening...")
+                        try:
+                            user_message = self.listen()
+                        except Exception:
+                            if timings := get_timings():
+                                timings.finish_voice_stage("error")
+                            print("Could not use voice input. Type a message or press Enter to try again.")
+                            continue
+
+                    if not user_message:
+                        print("I couldn't understand that. Try again.")
                         continue
 
-                if not user_message:
-                    print("I couldn't understand that. Try again.")
-                    continue
+                    print(f"\nYou: {user_message}")
 
-                print(f"\nYou: {user_message}")
+                    command = " ".join(user_message.casefold().strip().rstrip(".!?").split())
 
-                command = " ".join(user_message.casefold().strip().rstrip(".!?").split())
+                    if command in ("exit", "quit", "stop"):
+                        self.speak("Goodbye! Talk to you later.")
+                        break
 
-                if command in ("exit", "quit", "stop"):
-                    self.speak("Goodbye! Talk to you later.")
-                    break
+                    if command in ("new conversation", "start a new conversation"):
+                        self.clear_active_session()
+                        self.speak("Of course. Let's start a new conversation.")
+                        continue
 
-                if command in ("new conversation", "start a new conversation"):
-                    self.clear_active_session()
-                    self.speak("Of course. Let's start a new conversation.")
-                    continue
+                    print("\nAIVA is thinking...")
 
-                print("\nAIVA is thinking...")
+                    answer = self.process_message(user_message)
 
-                answer = self.process_message(user_message)
-
-                if answer:
-                    self.speak(answer)
+                    if answer:
+                        self.speak(answer)
 
         except (KeyboardInterrupt, EOFError):
             print("\nShutting down AIVA...")

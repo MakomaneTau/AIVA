@@ -6,6 +6,7 @@ from queue import Empty, Full, Queue
 from typing import TYPE_CHECKING
 
 from app.core import config
+from app.core.timings import measure
 from app.services.voice.audio import BLOCK_SIZE, SAMPLE_RATE, get_audio
 
 if TYPE_CHECKING:
@@ -74,17 +75,11 @@ class SpeechToTextService:
         return audio.flatten()
 
     def transcribe(self, audio):
-        if self.model is None:
-            from faster_whisper import WhisperModel
+        with measure("transcription"):
+            if self.model is None:
+                from faster_whisper import WhisperModel
 
-            print("Loading Whisper model...")
-            self.model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
-        segments, _ = self.model.transcribe(
-            audio,
-            language="en",
-            vad_filter=True
-        )
-
-        text = " ".join(segment.text.strip() for segment in segments)
-
-        return text
+                print("Loading Whisper model...")
+                self.model = WhisperModel(self.model_size, device="cpu", compute_type="int8")
+            segments, _ = self.model.transcribe(audio, language="en", vad_filter=True)
+            return " ".join(segment.text.strip() for segment in segments)

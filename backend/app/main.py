@@ -8,6 +8,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from app.api.routes import router
+from app.api.timing_middleware import TimingMiddleware
 from app.database.connection import initialize_database
 
 
@@ -28,6 +29,7 @@ app = FastAPI(
     lifespan=lifespan
 )
 
+app.add_middleware(TimingMiddleware)
 app.include_router(router)
 
 

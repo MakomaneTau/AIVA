@@ -8,6 +8,7 @@ import httpx
 
 from app.core.chat_errors import AI_INCOMPLETE, IncompleteAIResponse
 from app.core.config import CHAT_CONTEXT_TOKENS, CHAT_REPLY_TOKENS, OLLAMA_URL, OLLAMA_MODEL
+from app.core.timings import record_provider_inference
 
 
 class InvalidInventory(ValueError):
@@ -78,6 +79,7 @@ class OllamaService:
         if not isinstance(message, dict):
             raise RuntimeError("Ollama returned an invalid chat response.")
 
+        record_provider_inference(data)
         return message
 
     async def generate_response(self, messages: list[dict]) -> str:
@@ -151,6 +153,8 @@ class OllamaService:
 
                     message = data.get("message")
                     done = data.get("done") is True
+                    if done:
+                        record_provider_inference(data)
                     if isinstance(message, dict):
                         yield message
                     elif message is not None or not done:

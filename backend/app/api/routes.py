@@ -5,6 +5,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
 from app.core.chat_errors import public_chat_error
+from app.core.timings import get_timings
 from app.schemas.approval import ApprovalDecisionRequest, ToolApproval
 from app.schemas.chat import ChatRequest, ChatResponse
 from app.services.conversation import ConversationService
@@ -112,10 +113,14 @@ async def stream_chat(request: ChatRequest):
         try:
             yield f"data: {json.dumps(first_event)}\n\n"
             async for event in events:
+                if event["type"] == "error" and (timings := get_timings()):
+                    timings.stream_error = True
                 yield f"data: {json.dumps(event)}\n\n"
                 if event["type"] in ("done", "error"):
                     break
         except Exception as error:
+            if timings := get_timings():
+                timings.stream_error = True
             _, message = public_chat_error(error)
             failure = {"type": "error", "message": message, "session_id": first_event["session_id"]}
             yield f"data: {json.dumps(failure)}\n\n"

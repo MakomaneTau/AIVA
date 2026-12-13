@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import HTTPException
 
+from app.core.timings import get_timings
 from app.database.connection import get_db_connection, insert_messages
 from app.schemas.approval import ApprovalDecision, ToolAction, ToolApproval
 from app.services.tools.executor import ToolExecutor
@@ -82,6 +83,8 @@ class ToolApprovalService:
                 approval.created_at.isoformat(), approval.expires_at.isoformat(),
             ),
         )
+        if timings := get_timings():
+            timings.link_approval(approval.approval_id)
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ToolApproval:
@@ -149,6 +152,8 @@ class ToolApprovalService:
                 raise HTTPException(status_code=404, detail="Approval not found")
 
             approval = self._from_row(row)
+            if timings := get_timings():
+                timings.link_approval(approval.approval_id)
             if approval.status != "pending":
                 return approval
 

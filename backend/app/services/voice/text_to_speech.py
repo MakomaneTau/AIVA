@@ -9,6 +9,7 @@ from tempfile import TemporaryDirectory, TemporaryFile
 from threading import Event
 
 from app.core import config
+from app.core.timings import get_timings, measure
 from app.services.voice.audio import get_audio
 
 
@@ -57,25 +58,28 @@ class TextToSpeechService:
         with TemporaryFile() as piper_input:
             piper_input.write(text.encode("utf-8"))
             piper_input.seek(0)
-            with subprocess.Popen(
-                command,
-                stdin=piper_input,
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                env={**os.environ, "PYTHONIOENCODING": "utf-8"},
-            ) as process:
-                try:
-                    while process.poll() is None:
-                        if stop_event.wait(0.025):
+            with measure("synthesis") as span:
+                with subprocess.Popen(
+                    command,
+                    stdin=piper_input,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    env={**os.environ, "PYTHONIOENCODING": "utf-8"},
+                ) as process:
+                    try:
+                        while process.poll() is None:
+                            if stop_event.wait(0.025):
+                                break
+                        if stop_event.is_set():
+                            if span:
+                                span.status = "cancelled"
                             return False
-                    if stop_event.is_set():
-                        return False
-                    if process.returncode:
-                        raise subprocess.CalledProcessError(process.returncode, command)
-                    return True
-                finally:
-                    if process.poll() is None:
-                        process.kill()
+                        if process.returncode:
+                            raise subprocess.CalledProcessError(process.returncode, command)
+                        return True
+                    finally:
+                        if process.poll() is None:
+                            process.kill()
 
     def speak(self, text: str, *, stop_event: Event | None = None):
         # Strip Markdown bullets and headings at the start of each line.
@@ -116,6 +120,7 @@ class TextToSpeechService:
             return
 
         sd = get_audio()
+        timings = get_timings()
         finished = Event()
         offset = 0
 
@@ -123,6 +128,8 @@ class TextToSpeechService:
             nonlocal offset
             end = offset + len(outdata)
             outdata[:] = audio[offset:end].ljust(len(outdata), b"\0")
+            if timings and offset == 0 and end:
+                timings.mark_first_audio()
             offset = end
             if offset >= len(audio):
                 raise sd.CallbackStop

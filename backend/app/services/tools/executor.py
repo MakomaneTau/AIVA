@@ -1,6 +1,7 @@
 
 from typing import Any
 
+from app.core.timings import measure
 from app.services.tools.registry import ToolRegistry
 from app.services.tools.validator import ToolArgumentValidator
 
@@ -58,7 +59,8 @@ class ToolExecutor:
 
         # Execute the tool.
         try:
-            result = tool.execute(arguments)
+            with measure("tool"):
+                result = tool.execute(arguments)
 
             return {
                 "success": True,
