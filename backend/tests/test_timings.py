@@ -1,10 +1,11 @@
 import json
 import time
 import wave
+from asyncio import CancelledError
 from contextlib import contextmanager
 from functools import partial
 from pathlib import Path
-from threading import Thread, get_ident
+from threading import Event, Thread, get_ident
 from types import SimpleNamespace
 from uuid import UUID, uuid4
 
@@ -190,6 +191,25 @@ def test_failed_model_records_error_without_ttft(clock, monkeypatch, capfd, stre
     assert backend.get("ttft_ms") is None
 
 
+def test_completed_http_chat_reports_provider_time_but_has_no_ttft(clock, monkeypatch, capfd):
+    def respond(request):
+        clock.advance(12)
+        return httpx.Response(200, json={
+            "message": {"content": SECRET}, "total_duration": 10_000_000,
+            "prompt_eval_duration": 1_000_000, "eval_duration": 2_000_000,
+        })
+
+    monkeypatch.setattr(httpx, "AsyncClient", partial(HTTP_CLIENT, transport=httpx.MockTransport(respond)))
+    with TestClient(app) as client:
+        reply = client.post("/api/chat", json={"message": SECRET})
+    assert reply.status_code == 200
+    assert set(reply.json()) == {"session_id", "response", "provider", "model"}
+    model, backend = records(capfd)
+    assert model["model_ms"] == backend["backend_total_ms"] == 12
+    assert model["provider_inference_ms"] == 3
+    assert backend.get("ttft_ms") is None
+
+
 def test_local_recall_and_invalid_header_choose_a_safe_id_and_no_model_timings(clock, capfd):
     with TestClient(app) as client:
         reply = client.post(
@@ -287,6 +307,33 @@ def test_approved_action_joins_by_approval_id_without_counting_user_wait(clock, 
     assert tool["turn_id"] == decision["turn_id"] == approval_turn
     assert tool["tool_ms"] == decision["tool_total_ms"] == decision["backend_total_ms"] == 8
     assert repeat.get("tool_total_ms") is None
+
+
+@pytest.mark.parametrize("failure,status", [(ValueError, "error"), (CancelledError, "cancelled")])
+def test_tool_timing_measures_execution_failures_but_excludes_invalid_requests(
+    clock, monkeypatch, capfd, failure, status,
+):
+    from app.core.timings import timing_turn
+
+    executor = routes.conversation_service.tool_executor
+    calls = []
+
+    def execute(arguments):
+        calls.append(arguments)
+        clock.advance(9)
+        raise failure(SECRET)
+
+    monkeypatch.setattr(executor.registry.get("read_text_file"), "execute", execute)
+    with timing_turn():
+        assert not executor.execute("read_text_file", {})["success"]
+        if status == "cancelled":
+            with pytest.raises(CancelledError):
+                executor.execute("read_text_file", {"path": FILENAME})
+        else:
+            assert not executor.execute("read_text_file", {"path": FILENAME})["success"]
+    assert calls == [{"path": FILENAME}]
+    tool, = records(capfd)
+    assert tool["event"] == "tool" and tool["status"] == status and tool["tool_ms"] == 9
 
 
 def test_timings_default_off(clock, monkeypatch, capfd):
@@ -402,3 +449,38 @@ def test_voice_turn_times_transcription_and_first_audio_across_threads(clock, tm
     assert rows[3]["synthesis_ms"] == 10
     assert rows[4]["voice_total_ms"] == 42 and rows[4]["first_audio_ms"] == 36
     assert rows[4]["first_text_ms"] == 22 and rows[4]["first_audio_source"] == "software_buffer_submission"
+
+
+@pytest.mark.parametrize("key", ["Esc", "Ctrl+C"])
+def test_voice_timing_marks_playback_cancellation_after_worker_cleanup(clock, monkeypatch, capfd, key):
+    from app.core.timings import voice_turn
+
+    started = Event()
+    stopped = Event()
+    assistant = voice_assistant.AIVAVoiceAssistant()
+
+    def play(text, *, stop_event):
+        clock.advance(9)
+        started.set()
+        assert stop_event.wait(3)
+        stopped.set()
+
+    def stop_playback():
+        assert started.wait(3)
+        clock.advance(4)
+        if key == "Ctrl+C":
+            raise KeyboardInterrupt
+        return True
+
+    monkeypatch.setattr(assistant.tts, "speak", play)
+    monkeypatch.setattr(voice_assistant, "escape_pressed", stop_playback)
+    if key == "Ctrl+C":
+        with pytest.raises(KeyboardInterrupt), voice_turn(typed=True):
+            assistant.speak(SECRET)
+    else:
+        with voice_turn(typed=True):
+            assert assistant.speak(SECRET) is False
+    assert stopped.is_set()
+    voice, = records(capfd)
+    assert voice["event"] == "voice" and voice["status"] == "cancelled" and voice["voice_total_ms"] == 13
+    assert voice.get("first_audio_ms") is None

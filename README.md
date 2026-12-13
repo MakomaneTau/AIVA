@@ -121,6 +121,26 @@ To check device access locally, run the command below from `backend`. It opens a
 
 AIVA can read system information and inspect files inside the repository's `workspace/` folder. Actions such as modifying workspace files or launching an allow-listed app require approval.
 
+## Timing diagnostics
+
+To emit one JSON timing record per line on stderr, set `$env:AIVA_TIMINGS = '1'` before starting the backend and in the PowerShell window that runs the voice CLI. The default is quiet. Each record includes an event, a `turn_id`, and a status of `success`, `error`, or `cancelled`. The CLI sends a UUID in the optional `X-AIVA-Turn-ID` request header. The server generates one when the header is absent or invalid. Use `approval_id` to join a later approval decision and its tool execution to the original request.
+
+| Field | Measurement |
+| --- | --- |
+| `backend_total_ms` | ASGI request receipt to the final HTTP or SSE response body, a terminal error, or an observed disconnect. |
+| `model_ms` | One model round from dispatch until completion or interruption. Streamed rounds include wall time while the response iterator is consumed. `round` starts at 1. |
+| `provider_inference_ms` | Ollama's prompt evaluation plus token evaluation durations, converted from nanoseconds when both are supplied. |
+| `ttft_ms` | Time from the first model dispatch to the first visible, non-whitespace model text in a streamed turn. Earlier tool-only rounds can contribute elapsed time. The field is absent on HTTP chat, local recall, and streams with no visible model text. |
+| `tool_ms` | One invocation of an actual tool. Argument validation, approval prompts, and time waiting for the user's decision are outside this span. A tool that finishes during a disconnect can succeed while the backend request is cancelled. |
+| `model_total_ms` and `tool_total_ms` | Sums of the corresponding per-call spans for that request. The inclusive backend total already covers time spent in those spans. |
+| `transcription_ms` | Start of Whisper transcription through consumption of the final text segment. The first transcription includes lazy model loading. Microphone wait and speech happen before the timer starts. |
+| `synthesis_ms` | Piper process dispatch through completion, failure, or cancellation. Playback occurs after this span. |
+| `first_text_ms` | End of capture or typed submission to the first visible CLI reply text. |
+| `first_audio_ms` | End of capture or typed submission to the first output buffer submission. `first_audio_source` is `software_buffer_submission`, a software estimate of audible onset. Device buffering and physical playback latency are outside the measurement. |
+| `voice_total_ms` | End of capture or typed submission to playback completion, cancellation, or failure. For a text-only turn, it ends when the CLI handles the reply. The post-playback pause is outside the measurement. |
+
+The records contain timing metadata and correlation IDs. HTTP response bodies and SSE event shapes stay the same.
+
 ## Repository layout
 
 | Path | Purpose |
