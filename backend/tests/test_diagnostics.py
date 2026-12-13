@@ -2,17 +2,21 @@ import sqlite3
 import subprocess
 import sys
 from functools import partial
+from threading import Event, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import anyio
 import httpx
 import pytest
 from fastapi.testclient import TestClient
+from huggingface_hub import constants as hub_cache
 
 from app.api import routes
 from app.core import config
 from app.database import connection
 from app.main import app
+from app.services import diagnostics as probes
 
 
 SECRET = r"token=secret C:\private\prompt.txt"
@@ -49,6 +53,10 @@ def diagnostics(tmp_path, monkeypatch):
         InputStream=forbidden, RawOutputStream=forbidden, rec=forbidden, play=forbidden,
     )
     monkeypatch.setitem(sys.modules, "sounddevice", audio)
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=forbidden))
+    monkeypatch.setitem(sys.modules, "piper", SimpleNamespace(PiperVoice=SimpleNamespace(load=forbidden)))
+    monkeypatch.setattr("huggingface_hub.snapshot_download", forbidden)
+    monkeypatch.setattr(probes, "find_spec", lambda _: object())
     monkeypatch.setattr(subprocess, "Popen", forbidden)
     service = routes.conversation_service
     monkeypatch.setattr(service.tool_executor, "execute", forbidden)
@@ -108,6 +116,7 @@ def test_health_is_lightweight_and_details_use_read_only_probes(diagnostics):
         ("missing", "ready", "unavailable"),
         ("json", "ready", "unknown"),
         ("shape", "ready", "unknown"),
+        ("oversize", "ready", "unknown"),
         ("http", "ready", "unknown"),
         ("timeout", "unavailable", "unchecked"),
         ("unreachable", "unavailable", "unchecked"),
@@ -118,6 +127,7 @@ def test_ollama_inventory_failures_and_recovery(diagnostics, scenario, reachabil
         "missing": httpx.Response(200, json={"models": [{"model": "different:tag"}]}),
         "json": httpx.Response(200, text=SECRET),
         "shape": httpx.Response(200, json={"models": [{}]}),
+        "oversize": httpx.Response(200, content=b" " * (256 * 1024 + 1)),
         "http": httpx.Response(503, text=SECRET),
     }
     if scenario in responses:
@@ -157,6 +167,32 @@ def test_database_failure_clearly_stops_startup(tmp_path, monkeypatch):
             pytest.fail("Startup succeeded with broken storage")
 
 
+def test_inventory_and_blocking_device_scan_have_independent_deadlines(diagnostics, monkeypatch):
+    release = Event()
+    worker = []
+    event_loop = diagnostics.client.portal.call(get_ident)
+
+    def stalled_audio():
+        worker.append(get_ident())
+        release.wait(5)
+        return []
+
+    async def stalled_inventory(request):
+        await anyio.sleep_forever()
+
+    monkeypatch.setattr(probes, "PROBE_TIMEOUT", 0.2)
+    diagnostics.audio.query_devices.side_effect = stalled_audio
+    diagnostics.inventory.side_effect = stalled_inventory
+    try:
+        services = report(diagnostics)
+        assert worker and worker[0] != event_loop
+        assert services["ollama"]["reachability"]["status"] == "unavailable"
+        assert services["microphone"]["status"] == services["speakers"]["status"] == "unknown"
+        assert services["sqlite"]["status"] == services["piper"]["status"] == "ready"
+    finally:
+        release.set()
+
+
 @pytest.mark.parametrize("device", ["microphone", "speakers"])
 def test_device_directions_are_independent(diagnostics, device):
     diagnostics.audio.query_devices.return_value = [
@@ -177,12 +213,21 @@ def test_optional_audio_import_failure_still_reports_other_results(diagnostics, 
     assert services["fastapi"]["status"] == services["sqlite"]["status"] == "ready"
 
 
-@pytest.mark.parametrize("scenario", ["onnx", "config", "malformed-config"])
+def test_enumeration_failure_is_unknown_and_can_recover(diagnostics):
+    diagnostics.audio.query_devices.side_effect = [PermissionError(SECRET), diagnostics.audio.query_devices.return_value]
+    services = report(diagnostics)
+    assert services["microphone"]["status"] == services["speakers"]["status"] == "unknown"
+    assert report(diagnostics, "healthy")["microphone"]["status"] == "ready"
+
+
+@pytest.mark.parametrize("scenario", ["onnx", "config", "malformed-config", "incomplete-config"])
 def test_piper_assets_use_the_configured_voice_path(diagnostics, scenario):
     onnx = next(diagnostics.voice.glob("*.onnx"))
     config_file = onnx.with_suffix(".onnx.json")
     if scenario == "malformed-config":
         config_file.write_text(SECRET, encoding="utf-8")
+    elif scenario == "incomplete-config":
+        config_file.write_text('{"audio": {"sample_rate": 16000}}', encoding="utf-8")
     else:
         (onnx if scenario == "onnx" else config_file).unlink()
     services = report(diagnostics)
@@ -193,6 +238,29 @@ def test_piper_assets_use_the_configured_voice_path(diagnostics, scenario):
 def test_whisper_unproven_assets_are_unknown(diagnostics):
     (diagnostics.whisper / "model.bin").unlink()
     assert report(diagnostics)["whisper"]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("module,service", [("faster_whisper", "whisper"), ("piper", "piper")])
+def test_missing_voice_runtimes_are_independent(diagnostics, monkeypatch, module, service):
+    monkeypatch.setattr(probes, "find_spec", lambda name: None if name == module else object())
+    services = report(diagnostics)
+    assert services[service]["status"] == "unavailable"
+    assert all(item["status"] == "ready" for name, item in services.items() if name != service)
+
+
+def test_whisper_base_checks_the_local_cache_from_its_reference(diagnostics, tmp_path, monkeypatch):
+    monkeypatch.setattr(config, "WHISPER_MODEL", "base")
+    monkeypatch.setattr(hub_cache, "HF_HUB_CACHE", tmp_path)
+    cache = tmp_path / "models--Systran--faster-whisper-base"
+    revision = "0" * 40
+    snapshot = cache / "snapshots" / revision
+    snapshot.mkdir(parents=True)
+    for name in MODEL_FILES:
+        (snapshot / name).write_bytes(b"fixture")
+    assert report(diagnostics)["whisper"]["status"] == "unknown"
+    (cache / "refs").mkdir()
+    (cache / "refs" / "main").write_text(revision, encoding="ascii")
+    assert report(diagnostics, "healthy")["whisper"]["status"] == "ready"
 
 
 def test_checks_the_existing_registry_without_executing_tools(diagnostics, monkeypatch):

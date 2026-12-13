@@ -122,3 +122,13 @@ def test_chat_sanitises_errors_and_recovers(endpoint, failure, status, notice, t
         recovered = test_client.post(endpoint, json={"message": "Try again", "session_id": session})
         assert recovered.status_code == 200 and reply["content"] in recovered.text
         assert len(attempts) == 2
+
+
+@pytest.mark.parametrize("endpoint", ["/api/chat", "/api/chat/stream"])
+def test_database_failure_before_chat_returns_a_safe_http_error(endpoint, tmp_path, monkeypatch):
+    monkeypatch.setattr(connection, "DATABASE_PATH", tmp_path / "chat.db")
+    with TestClient(app) as test_client:
+        monkeypatch.setattr(connection, "DATABASE_PATH", tmp_path / "private-directory" / "aiva.db")
+        failed = test_client.post(endpoint, json={"message": "Hello"})
+    assert failed.status_code == 503
+    assert failed.json() == {"detail": "AIVA could not process the request."}

@@ -73,6 +73,24 @@ $followUp.response
 
 The first request starts a conversation. The second sends its `session_id` so AIVA can load the earlier messages. If the health check works but chat fails, check that Ollama is running and `ollama list` shows the configured model.
 
+## Diagnostics
+
+`GET /health` is a lightweight liveness check. For a readiness report, run this command while the API is running.
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8000/health/details | ConvertTo-Json -Depth 6
+```
+
+The report returns HTTP 200 with separate checks for FastAPI, SQLite, Ollama, Whisper, Piper, the microphone, speakers, and tool registrations.
+
+| Overall status | Meaning |
+| --- | --- |
+| `healthy` | All service checks passed. Device checks confirm presence only. |
+| `degraded` | SQLite is readable, but an AI, voice, or tool check failed or could not be verified. Saved conversation commands can still work without Ollama. |
+| `unavailable` | The running API could not verify readable SQLite storage with the required tables. If SQLite initialization fails at startup, the API does not start. Check `DATABASE_PATH` and directory permissions. |
+
+Each check includes a status and reason, with a next action when applicable. `ready` means the check passed, `unavailable` means a required resource or capability could not be reached or found, `unknown` means the check could not establish availability, and `unchecked` means the check was skipped or intentionally left to a separate test. Ollama reports reachability and configured model presence separately using its installed model inventory. Whisper checks for the cached base model or a local model directory set with `AIVA_WHISPER_MODEL`. Piper checks its existing voice assets. These checks do not download or load models, run tools, or open audio streams.
+
 ## Voice assistant
 
 On `development`, leave the API running and open a second PowerShell window in `backend/`. With a microphone and speakers or headphones connected, run the voice CLI.
@@ -83,7 +101,13 @@ On `development`, leave the API running and open a second PowerShell window in `
 
 With the virtual environment active and npm installed, you can also run `npm run dev` to start the API and `npm run voice` to start the CLI.
 
-Press **Enter**, speak, and pause. Faster Whisper transcribes your speech, the backend sends the prompt to Ollama, and Piper reads the reply aloud. The first run may download the Faster Whisper `base` model. The Piper voice model and its config are included in `backend/`.
+Press **Enter**, speak, and pause. Faster Whisper transcribes your speech, the backend sends the prompt to Ollama, and Piper reads the reply aloud. The first transcription may download the Faster Whisper `base` model. The Piper voice model and its config are included in `backend/`. You can also type a message at the prompt. If voice input fails, type a message or press **Enter** to retry. If playback fails, the reply is still printed.
+
+To check device access locally, run the command below from `backend`. It opens and closes the default input and output streams separately, without starting either stream, storing audio, or sending audio to the API. Exit code `0` means both streams opened and closed, `1` means at least one check failed, and `130` means you cancelled the check.
+
+```powershell
+.\.venv\Scripts\python.exe voice_assistant.py --check-audio
+```
 
 | Say or press | What it does |
 | --- | --- |

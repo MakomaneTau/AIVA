@@ -176,3 +176,27 @@ def test_voice_approval_and_stream_errors_hide_private_details(monkeypatch, caps
         assert assistant.process_message("Hello") is None
     output = capsys.readouterr().out
     assert "C:\\private" not in output and "PRIVATE-CREDENTIAL" not in output
+
+
+def test_cli_approval_explains_known_failures_without_echoing_unknown_errors(monkeypatch, capsys):
+    import voice_assistant
+
+    assistant = voice_assistant.AIVAVoiceAssistant.__new__(voice_assistant.AIVAVoiceAssistant)
+    assistant.speak = Mock()
+    assistant._ask_approval = Mock(return_value="approve")
+    approval = voice_assistant.ToolApproval(
+        tool_name="create_folder", arguments={"path": "reports"}, action_details={"prompt": "Create reports?"},
+        approval_id="approval", session_id="session", created_at="2026-02-01T10:00:00+00:00",
+        expires_at="2026-02-01T10:05:00+00:00", status="pending",
+    )
+    failure = r"The folder or path already exists. C:\private PRIVATE-CREDENTIAL"
+
+    def respond(request):
+        recorded = approval.model_copy(update={"status": "failed", "result": {"success": False, "error": failure}})
+        return httpx.Response(200, json=recorded.model_dump(mode="json"))
+
+    with httpx.Client(transport=httpx.MockTransport(respond)) as test_client:
+        monkeypatch.setattr(httpx, "post", test_client.post)
+        assistant._decide_approval(approval)
+    assistant.speak.assert_called_once_with("The action failed. Check the target before trying again.")
+    assert "PRIVATE-CREDENTIAL" not in capsys.readouterr().out
