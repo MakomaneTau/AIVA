@@ -123,6 +123,9 @@ def test_previous_two_and_last_three_use_active_user_rows(recall_api):
     assert prompts(again) == prompts(answer)
     _, last_three = ask("What were my last three prompts?")
     assert prompts(last_three) == ["1. Long history item 34.", f"2. {repeated}", f"3. {repeated}"]
+    _, twenty = ask("What were my last 20 prompts?")
+    assert len(prompts(twenty)) == 20
+    assert prompts(twenty)[0] == "1. Long history item 17."
     _, requests = ask("What did I ask you in my last 3 prompts?")
     assert "2" in requests.splitlines()[0]
     assert prompts(requests) == [f"1. {repeated}", f"2. {repeated}"]
@@ -144,20 +147,23 @@ def test_first_question_and_previous_completed_response(recall_api):
     seed_message("other", "assistant", "Yes, it is.")
     seed_message("active", "user", "The university project is underway.")
     seed_message("active", "user", "Summarize the timeline")
-    seed_message("active", "user", "When is our first deadline")
+    seed_message("active", "user", "Hey AIVA, when is our first deadline")
     seed_message("active", "user", "Follow-up question?")
-    assert ask("What was my first question in this conversation?")[1].endswith("When is our first deadline")
+    assert ask("What was my first question in this conversation?")[1].splitlines()[1:] == [
+        "Hey AIVA, when is our first deadline",
+    ]
 
     ordinary = "The first deadline is on Friday."
     assert ask("Explain how previous prompts work", normal_reply=ordinary)[1] == ordinary
-    assert ordinary in ask("What was your previous response?")[1]
+    first_recall = ask("What was your previous response?")[1]
+    assert first_recall.splitlines()[1:] == [ordinary]
     seed_message("active", "user", "Add the deadline to my calendar")
     seed_message("active", "assistant", "Tool call text", tool_calls=[{}])
     seed_message("active", "tool", "Private payload")
     seed_message("active", "assistant", "Approval required", approval_request_id="approval")
     seed_message("active", "assistant", "Interrupted draft", interrupted=True)
     seed_message("active", "assistant", " ")
-    assert ask("What was your previous response?")[1].endswith(ordinary)
+    assert ask("What was your previous response?")[1] == first_recall
 
 
 def test_yesterday_uses_local_calendar_day_and_labels_chats(recall_api):
@@ -165,7 +171,7 @@ def test_yesterday_uses_local_calendar_day_and_labels_chats(recall_api):
     seed_chat("active", "University planning")
     seed_chat("other", "Home projects")
     seed_message("active", "user", "Is this before yesterday?", "2026-02-27T21:59:59.999999+00:00")
-    seed_message("active", "user", "What is my first appointment?", "2026-02-27T22:00:00+00:00")
+    seed_message("active", "user", "What is my first appointment?", "2026-02-28T00:00:00+02:00")
     seed_message("active", "user", "This was just a statement.", "2026-02-28T15:00:00+00:00")
     seed_message("other", "user", "Please check the power bill", "2026-02-28T21:59:59.999999+00:00")
     seed_message("other", "user", "Is this today?", STAMP)
@@ -208,6 +214,26 @@ def test_topic_recall_has_labeled_excerpts_from_both_chats(recall_api):
     _, capped = ask("What did we discuss about the university project?")
     assert capped.count("milestone") == 5
     assert capped.index("milestone 6") < capped.index("milestone 2")
+
+
+def test_topic_recall_excludes_rows_added_after_the_request_boundary(recall_api, monkeypatch):
+    ask, _ = recall_api
+    seed_chat("active", "Active chat")
+    seed_chat("other", "Saved chat")
+    seed_message("other", "user", "Original observatory plans")
+    pending = seed_message("other", "user", "A delayed answer belongs to this turn.")
+    dispatch = routes.conversation_service._command_reply
+
+    def interleaved_dispatch(message, session_id, **kwargs):
+        seed_message("other", "assistant", "Delayed observatory plans", turn_id=pending)
+        seed_message("other", "user", "New observatory plans")
+        return dispatch(message, session_id, **kwargs)
+
+    monkeypatch.setattr(routes.conversation_service, "_command_reply", interleaved_dispatch)
+    _, answer = ask("What did we discuss about the observatory plans?")
+    assert "Original observatory plans" in answer
+    assert "Delayed observatory plans" not in answer
+    assert "New observatory plans" not in answer
 
 
 def test_new_empty_and_stale_sessions_and_missing_matches(recall_api):
