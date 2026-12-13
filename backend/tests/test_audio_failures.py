@@ -1,5 +1,7 @@
+import sys
 import wave
 from collections import deque
+from contextlib import nullcontext
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
@@ -133,6 +135,22 @@ def test_stalled_capture_after_speech_onset_has_a_deadline(assistant, monkeypatc
     context.__exit__.assert_called_once()
 
 
+def test_missing_whisper_assets_during_normal_listening_preserves_text_chat(assistant, monkeypatch, capsys):
+    loader = Mock(side_effect=FileNotFoundError("private Whisper model path"))
+    monkeypatch.setitem(sys.modules, "faster_whisper", SimpleNamespace(WhisperModel=loader))
+    mic = SimpleNamespace(read=lambda: object())
+    monkeypatch.setattr(assistant.stt, "open_microphone", lambda: nullcontext(mic))
+    monkeypatch.setattr(voice_assistant, "VoiceActivityDetector", lambda: SimpleNamespace(feed=lambda block: (True, block)))
+    enter_then_exit(monkeypatch, "", "typed recovery")
+    assistant.process_message = Mock(return_value=None)
+    assistant.run()
+
+    loader.assert_called_once()
+    assert assistant.stt.model is None
+    assistant.process_message.assert_called_once_with("typed recovery")
+    assert "private Whisper model path" not in capsys.readouterr().out
+
+
 @pytest.mark.parametrize("reply,typed,expected", [
     (FileNotFoundError("private Whisper model"), "r", "reject"),
     ("approve if it is safe", "skip", None),
@@ -168,7 +186,7 @@ def write_wav(path, frames=b"\x01\x00" * 8):
         wav.writeframes(frames)
 
 
-@pytest.mark.parametrize("failure", ["piper", "malformed", "empty", "no-output", "output-start"])
+@pytest.mark.parametrize("failure", ["piper", "malformed", "empty", "no-output", "output-denied", "output-start"])
 def test_playback_failures_keep_printed_reply_and_clean_up(assistant, monkeypatch, capsys, failure):
     process = Mock(returncode=int(failure == "piper"))
     process.poll.return_value = process.returncode
@@ -179,6 +197,8 @@ def test_playback_failures_keep_printed_reply_and_clean_up(assistant, monkeypatc
     output_open = Mock(return_value=output)
     if failure == "no-output":
         output_open.side_effect = DeviceError("no default output")
+    elif failure == "output-denied":
+        output_open.side_effect = PermissionError("private speaker hardware details")
     monkeypatch.setattr(text_to_speech, "get_audio", lambda: SimpleNamespace(
         PortAudioError=DeviceError, RawOutputStream=output_open,
     ))
@@ -217,8 +237,44 @@ def test_playback_failures_keep_printed_reply_and_clean_up(assistant, monkeypatc
     process.__exit__.assert_called_once()
     if failure == "output-start":
         output.close.assert_called_once()
-    elif failure != "no-output":
+    elif failure in {"no-output", "output-denied"}:
+        output_open.assert_called_once()
+    else:
         output_open.assert_not_called()
+
+
+def test_failed_approval_playback_does_not_open_mic(assistant, monkeypatch, capsys):
+    microphone = Mock()
+    monkeypatch.setattr(assistant.stt, "open_microphone", microphone)
+    monkeypatch.setattr(assistant.tts, "_synthesize", Mock(side_effect=OSError("private Piper details")))
+    monkeypatch.setattr("builtins.input", Mock(side_effect=EOFError))
+
+    assert assistant._ask_approval("Create a folder?") is None
+    microphone.assert_not_called()
+    assert not list(assistant.tts.output_dir.iterdir())
+    console = capsys.readouterr().out
+    assert "Create a folder?" in console and "Could not play speech" in console
+    assert "private Piper details" not in console
+
+
+def test_stalled_piper_is_killed_and_partial_output_removed(assistant, monkeypatch):
+    process = Mock()
+    process.poll.return_value = None
+    process.__enter__ = Mock(return_value=process)
+    process.__exit__ = Mock(return_value=False)
+    ticks = iter([0, 121])
+
+    def popen(command, **kwargs):
+        Path(command[-1]).write_bytes(b"partial WAV")
+        return process
+
+    monkeypatch.setattr(text_to_speech.subprocess, "Popen", popen)
+    monkeypatch.setattr(text_to_speech, "monotonic", lambda: next(ticks))
+    with pytest.raises(AudioUnavailable, match="Piper synthesis timed out"):
+        assistant.tts.speak("Reply", stop_event=Event())
+    process.kill.assert_called_once_with()
+    process.__exit__.assert_called_once()
+    assert not list(assistant.tts.output_dir.iterdir())
 
 
 def test_stalled_output_aborts_closes_and_removes_wav(assistant, monkeypatch):

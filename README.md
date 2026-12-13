@@ -121,6 +121,10 @@ To check device access locally, run the command below from `backend`. It opens a
 
 AIVA can read system information and inspect files inside the repository's `workspace/` folder. Actions such as modifying workspace files or launching an allow-listed app require approval.
 
+During a voice turn, AIVA gives up after two seconds without microphone blocks or five seconds without playback progress. Piper synthesis has a two-minute limit. If speaking or listening fails during an approval, use the keyboard to approve, reject, or leave it pending.
+
+The battery tests mock the platform battery API, and the audio recovery tests simulate device and subprocess failures. Physical device removal, operating system permission prompts, and driver behavior during native stream open, start, and close still require platform checks.
+
 ## Timing diagnostics
 
 To emit one JSON timing record per line on stderr, set `$env:AIVA_TIMINGS = '1'` before starting the backend and in the PowerShell window that runs the voice CLI. The default is quiet. Each record includes an event, a `turn_id`, and a status of `success`, `error`, or `cancelled`. The CLI sends a UUID in the optional `X-AIVA-Turn-ID` request header. The server generates one when the header is absent or invalid. Use `approval_id` to join a later approval decision and its tool execution to the original request.
