@@ -19,7 +19,7 @@ from app.core import config
 from app.core.chat_errors import AI_TIMEOUT, CHAT_FAILED, PUBLIC_CHAT_ERRORS
 from app.core.timings import TURN_HEADER, get_timings, voice_turn
 from app.schemas.approval import ToolApproval
-from app.services.voice.audio import SAMPLE_RATE, check_audio_access
+from app.services.voice.audio import AudioUnavailable, SAMPLE_RATE, check_audio_access
 from app.services.voice.speech_to_text import SpeechToTextService
 from app.services.voice.text_to_speech import TextToSpeechService, piper_sample_rate
 from app.services.voice.voice_activity import VoiceActivityDetector
@@ -28,6 +28,9 @@ API_URL = "http://127.0.0.1:8000"
 CHAT_URL = f"{API_URL}/api/chat/stream"
 
 SESSION_FILE = Path(__file__).parent / "active_session.json"
+SPEECH_START_TIMEOUT = 10
+CAPTURE_TIMEOUT = 35
+INPUT_STALL_TIMEOUT = 2
 SAFE_APPROVAL_FAILURES = frozenset({
     "The action details changed after the request was created.",
     "The destination already exists.",
@@ -135,18 +138,22 @@ class AIVAVoiceAssistant:
         timings = get_timings()
 
         with self.stt.open_microphone() as mic:
-            deadline = monotonic() + 10
-            started = False
+            last_block = monotonic()
+            deadline = last_block + SPEECH_START_TIMEOUT
 
-            # Allow 10 seconds to start talking. Once speech starts,
-            # let the detector decide when the utterance is complete.
-            while started or monotonic() < deadline:
+            # Bound wall time even when missing blocks prevent the VAD from finishing.
+            while monotonic() < deadline:
                 block = mic.read()
+                now = monotonic()
                 if block is None:
+                    if now - last_block >= INPUT_STALL_TIMEOUT:
+                        raise AudioUnavailable("The microphone stopped delivering audio.")
                     continue
 
+                last_block = now
                 onset, audio = detector.feed(block)
-                started = started or onset
+                if onset:
+                    deadline = now + CAPTURE_TIMEOUT
 
                 if audio is not None:
                     if timings:

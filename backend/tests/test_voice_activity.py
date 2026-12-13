@@ -81,7 +81,7 @@ def test_microphone_stream_collects_copied_mono_blocks(monkeypatch):
         def __init__(self, **options):
             self.options = options
 
-        def __enter__(self):
+        def start(self):
             assert self.options["samplerate"] == 16_000
             assert self.options["blocksize"] == BLOCK_SIZE
             assert self.options["channels"] == 1
@@ -89,8 +89,8 @@ def test_microphone_stream_collects_copied_mono_blocks(monkeypatch):
             self.options["callback"](buffer, BLOCK_SIZE, None, None)
             buffer.fill(0)
 
-        def __exit__(self, *_):
-            return False
+        def close(self):
+            pass
 
     monkeypatch.setattr(speech_to_text, "get_audio", lambda: SimpleNamespace(InputStream=InputStream))
     service = speech_to_text.SpeechToTextService.__new__(speech_to_text.SpeechToTextService)

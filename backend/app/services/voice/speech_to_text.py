@@ -3,11 +3,12 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 from queue import Empty, Full, Queue
+from threading import Event
 from typing import TYPE_CHECKING
 
 from app.core import config
 from app.core.timings import measure
-from app.services.voice.audio import BLOCK_SIZE, SAMPLE_RATE, get_audio
+from app.services.voice.audio import AudioUnavailable, BLOCK_SIZE, SAMPLE_RATE, get_audio
 
 if TYPE_CHECKING:
     import numpy as np
@@ -19,6 +20,7 @@ class Microphone:
     def __init__(self):
         # Keep several seconds of follow-up speech while Whisper finishes a turn.
         self._blocks: Queue[np.ndarray] = Queue(maxsize=8 * SAMPLE_RATE // BLOCK_SIZE)
+        self.finished = Event()
 
     def receive(self, indata, _frames, _time_info, _status) -> None:
         # PortAudio reuses its input buffer after the callback returns.
@@ -35,9 +37,12 @@ class Microphone:
 
     def read(self, timeout: float = 0.05) -> np.ndarray | None:
         try:
-            return self._blocks.get(timeout=timeout)
+            block = self._blocks.get(timeout=timeout) if not self.finished.is_set() else None
         except Empty:
-            return None
+            block = None
+        if self.finished.is_set():
+            raise AudioUnavailable("The microphone stream stopped during capture.")
+        return block
 
 
 class SpeechToTextService:
@@ -49,14 +54,19 @@ class SpeechToTextService:
     def open_microphone(self) -> Iterator[Microphone]:
         sd = get_audio()
         microphone = Microphone()
-        with sd.InputStream(
+        stream = sd.InputStream(
             samplerate=SAMPLE_RATE,
             blocksize=BLOCK_SIZE,
             channels=1,
             dtype="float32",
             callback=microphone.receive,
-        ):
+            finished_callback=microphone.finished.set,
+        )
+        try:
+            stream.start()
             yield microphone
+        finally:
+            stream.close()
 
     def record_audio(self, duration=5, sample_rate=SAMPLE_RATE):
         sd = get_audio()

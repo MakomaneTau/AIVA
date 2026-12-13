@@ -79,7 +79,11 @@ class BatteryStatusTool(BaseTool):
     }
 
     def execute(self, arguments: dict) -> dict:
-        battery = psutil.sensors_battery()
+        lookup = getattr(psutil, "sensors_battery", None)
+        try:
+            battery = lookup() if lookup is not None else None
+        except (OSError, NotImplementedError, psutil.AccessDenied):
+            battery = None
 
         if battery is None:
             return {
