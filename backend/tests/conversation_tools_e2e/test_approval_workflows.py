@@ -128,15 +128,20 @@ def test_recover_pending_after_restart_and_review_by_voice(chat_client, workspac
     assert "no pending" in restarted.process_message("pending approvals")
 
 
-def test_review_expires_stale_request_only_once(chat_client, workspace, fake_ollama):
-    fake_ollama(folder_reply())
+def test_review_expires_stale_request_only_once(chat_client, workspace, fake_ollama, execute_tool):
+    fake_ollama(folder_reply(), folder_reply("other"))
     approval = post_chat(chat_client, "Create reports")["approval"]
+    other = post_chat(chat_client, "Create the other folder")["approval"]
     with get_db_connection() as db:
         expired = datetime.now(timezone.utc) - timedelta(seconds=1)
-        db.execute("UPDATE tool_approvals SET expires_at = ?", (expired.isoformat(),))
+        db.execute("UPDATE tool_approvals SET expires_at = ? WHERE approval_id = ?",
+                   (expired.isoformat(), approval["approval_id"]))
     assert chat_client.get(pending_url(approval)).json() == []
+    assert chat_client.get(pending_url(approval)).json() == []
+    assert chat_client.get(pending_url(other)).json() == [other]
     assert decide(chat_client, approval)["status"] == "expired"
     assert [m.get("approval_status") for m in history(chat_client, approval)] == [None, None, "expired"]
+    execute_tool.assert_not_called()
     assert not (workspace / "reports").exists()
 
 
