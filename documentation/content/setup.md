@@ -14,7 +14,7 @@ py -3.13 -m venv .venv
 python -m pip install -r requirements.txt
 ```
 
-Run the commands from `AIVA/backend` with the virtual environment active in each terminal. These instructions follow `backend/package.json` in your checkout. See the historical Milestone 1 snapshot at {{commit}}.
+Run the commands from `AIVA/backend` with the virtual environment active in each terminal. See [`backend/package.json`]({{src:backend/package.json}}) for the available npm scripts.
 
 ## 3. Prepare Ollama and optional settings
 

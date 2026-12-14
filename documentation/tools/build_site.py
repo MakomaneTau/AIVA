@@ -13,7 +13,7 @@ from markdown_it import MarkdownIt
 ROOT = Path(__file__).resolve().parents[1]
 SITE = ROOT / "site"
 REPO = "https://github.com/MakomaneTau/AIVA"
-SHA = "6357385b391507375a3059e5302d58823ab5afd4"
+BRANCH = "main"
 
 PAGES = (
     ("Overview", "index", "Milestone 1", "The first documented snapshot of AIVA, a local-first voice assistant for Windows."),
@@ -34,13 +34,9 @@ MARKDOWN = MarkdownIt("commonmark", {"html": True}).enable("table")
 def expand_references(source):
     def replace(match):
         kind, _, value = match[1].partition(":")
-        if kind == "sha":
-            return SHA
-        if kind == "commit":
-            return f"[`{SHA[:8]}`]({REPO}/commit/{SHA})"
         if kind == "tree":
-            return f"{REPO}/tree/{SHA}/{quote(value)}"
-        url = f"{REPO}/blob/{SHA}/{quote(value)}"
+            return f"{REPO}/tree/{BRANCH}/{quote(value)}"
+        url = f"{REPO}/blob/{BRANCH}/{quote(value)}"
         if kind == "src":
             return url
         if kind == "file":
@@ -123,7 +119,7 @@ def render_page(index, slug, title, description, body, sections):
     <a class="brand" href="index.html">{brand}<strong>AIVA</strong><span>Documentation</span></a>
     <div class="header-tools">
       <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
-      <a class="source-link" href="{REPO}/tree/{SHA}">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="source-link" href="{REPO}/tree/{BRANCH}">GitHub <span aria-hidden="true">↗</span></a>
     </div>
   </header>
   <div class="layout">
@@ -137,7 +133,7 @@ def render_page(index, slug, title, description, body, sections):
       </section>
       <div class="body-layout">
         <article class="prose">{body}{pager(index)}
-          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="{REPO}/commit/{SHA}"><code>{SHA[:8]}</code></a></footer>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="{REPO}/tree/{BRANCH}">GitHub</a></footer>
         </article>
         <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul>{contents}</ul></nav></aside>
       </div>

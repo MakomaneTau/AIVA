@@ -17,7 +17,7 @@
     <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
     <div class="header-tools">
       <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
-      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/main">GitHub <span aria-hidden="true">↗</span></a>
     </div>
   </header>
   <div class="layout">
@@ -40,7 +40,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\Activate.ps1
 python -m pip install -r requirements.txt
 </code></pre>
-<p>Run the commands from <code>AIVA/backend</code> with the virtual environment active in each terminal. These instructions follow <code>backend/package.json</code> in your checkout. See the historical Milestone 1 snapshot at <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a>.</p>
+<p>Run the commands from <code>AIVA/backend</code> with the virtual environment active in each terminal. See <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/package.json"><code>backend/package.json</code></a> for the available npm scripts.</p>
 <h2 id="3-prepare-ollama-and-optional-settings">3. Prepare Ollama and optional settings</h2>
 <pre><code class="language-powershell">ollama pull gemma4:e2b
 Invoke-RestMethod http://localhost:11434/api/tags
@@ -51,7 +51,7 @@ OLLAMA_MODEL=gemma4:e2b
 DATABASE_PATH=aiva.db
 AIVA_CONTEXT_TOKENS=8192
 </code></pre>
-<p><code>AIVA_CONTEXT_TOKENS</code> has a lower bound of 4,096. The response budget is the smaller of 2,048 and one quarter of the configured context. Restart the backend after changing the file. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/core/config.py">Configuration</a>.</p>
+<p><code>AIVA_CONTEXT_TOKENS</code> has a lower bound of 4,096. The response budget is the smaller of 2,048 and one quarter of the configured context. Restart the backend after changing the file. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/core/config.py">Configuration</a>.</p>
 <h2 id="4-start-the-api-and-send-a-message">4. Start the API and send a message</h2>
 <pre><code class="language-powershell">npm.cmd run dev
 </code></pre>
@@ -63,13 +63,13 @@ $chat = Invoke-RestMethod -Method Post `
 $chat.response
 $chat.session_id
 </code></pre>
-<p>Open <code>http://127.0.0.1:8000/docs</code> for interactive API docs. Reuse <code>$chat.session_id</code> in the next request to continue the same chat. The backend initialises SQLite at startup. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/main.py">API entry point</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/api/routes.py">HTTP routes</a>.</p>
+<p>Open <code>http://127.0.0.1:8000/docs</code> for interactive API docs. Reuse <code>$chat.session_id</code> in the next request to continue the same chat. The backend initialises SQLite at startup. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/main.py">API entry point</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/api/routes.py">HTTP routes</a>.</p>
 <h2 id="5-start-the-voice-cli">5. Start the voice CLI</h2>
 <p>Keep the API running. In a second PowerShell window, go to <code>AIVA/backend</code> and activate the virtual environment. Type a message, or press Enter, speak, and pause.</p>
 <pre><code class="language-powershell">.\.venv\Scripts\Activate.ps1
 npm.cmd run voice
 </code></pre>
-<p>On first use, Faster Whisper may download the English transcription model files for <code>base</code> if they are uncached. The selected Piper voice’s <code>.onnx</code> file and companion <code>.onnx.json</code> are tracked under <code>backend/</code>. The CLI sends requests to <code>127.0.0.1:8000</code> and saves the active chat ID in <code>backend/active_session.json</code>. File tools use <code>AIVA/workspace/</code>. For the first read-only file test, create that folder in the checkout and put a harmless text file inside it. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/voice_assistant.py">Voice entry point</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/tools/file_system_tools.py">File path handling</a>.</p>
+<p>On first use, Faster Whisper may download the English transcription model files for <code>base</code> if they are uncached. The selected Piper voice’s <code>.onnx</code> file and companion <code>.onnx.json</code> are tracked under <code>backend/</code>. The CLI sends requests to <code>127.0.0.1:8000</code> and saves the active chat ID in <code>backend/active_session.json</code>. File tools use <code>AIVA/workspace/</code>. For the first read-only file test, create that folder in the checkout and put a harmless text file inside it. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/voice_assistant.py">Voice entry point</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/tools/file_system_tools.py">File path handling</a>.</p>
 <p>To check access to the default microphone and speakers, run <code>npm.cmd run voice -- --check-audio</code>. See the <a href="testing.html#run-the-automated-suite">testing guide</a> for full-suite and individual-test commands.</p>
 <h2 id="macos">macOS</h2>
 <p>Install Python 3.13 and Node.js, start <a href="https://ollama.com/download/mac">Ollama for macOS</a>, and run these commands in Terminal from the repository root.</p>
@@ -121,7 +121,7 @@ npm run dev
 </tbody>
 </table>
 <nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="index.html"><span>Previous</span>Milestone 1</a><a rel="next" href="voice.html"><span>Next</span>Voice and conversation</a></nav>
-          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/tree/main">GitHub</a></footer>
         </article>
         <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#1-prepare-the-machine">1. Prepare the machine</a></li><li><a href="#2-set-up-the-python-environment">2. Set up the Python environment</a></li><li><a href="#3-prepare-ollama-and-optional-settings">3. Prepare Ollama and optional settings</a></li><li><a href="#4-start-the-api-and-send-a-message">4. Start the API and send a message</a></li><li><a href="#5-start-the-voice-cli">5. Start the voice CLI</a></li><li><a href="#macos">macOS</a></li><li><a href="#troubleshooting">Troubleshooting</a></li></ul></nav></aside>
       </div>

@@ -17,7 +17,7 @@
     <a class="brand" href="index.html"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><strong>AIVA</strong><span>Documentation</span></a>
     <div class="header-tools">
       <div class="search" hidden><button type="button" id="open-search" aria-haspopup="dialog">Search docs <kbd>/</kbd></button></div>
-      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/6357385b391507375a3059e5302d58823ab5afd4">GitHub <span aria-hidden="true">↗</span></a>
+      <a class="source-link" href="https://github.com/MakomaneTau/AIVA/tree/main">GitHub <span aria-hidden="true">↗</span></a>
     </div>
   </header>
   <div class="layout">
@@ -37,7 +37,7 @@
 <li>After the microphone closes, Faster Whisper <code>base</code> transcribes in English on CPU using <code>int8</code>, with its VAD filter enabled. The CLI prints the transcript.</li>
 <li>The CLI sends the transcript to <code>/api/chat/stream</code> and prints text and tool status events as they arrive. The <code>session</code> event saves the current chat ID. After <code>done</code>, Piper synthesizes the assembled answer and sounddevice plays the WAV. An approval event takes the CLI into the approval interaction.</li>
 </ol>
-<p>Speech detection avoids the earlier fixed five-second capture in the normal turn. The standalone <code>test_voice.py</code> script still uses fixed-duration recording. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/speech_to_text.py">Microphone and transcription</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/voice_activity.py">Voice activity detection</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/voice_assistant.py">CLI</a>.</p>
+<p>Speech detection avoids the earlier fixed five-second capture in the normal turn. The standalone <code>test_voice.py</code> script still uses fixed-duration recording. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/voice/speech_to_text.py">Microphone and transcription</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/voice/voice_activity.py">Voice activity detection</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/voice_assistant.py">CLI</a>.</p>
 <h2 id="stop-playback-or-leave-the-cli">Stop playback or leave the CLI</h2>
 <table>
 <thead>
@@ -61,7 +61,7 @@
 </tr>
 </tbody>
 </table>
-<p>The microphone stays closed through normal speech playback. Speaking while AIVA replies does not interrupt this build. The CLI hands off synthesis to a worker and signals cancellation through a shared event. Piper runs as a subprocess using UTF-8 input. A cancelled reply can stop synthesis or abort the dedicated output stream. Normal CLI playback uses a temporary WAV. Basic Markdown heading, bullet, and emphasis markers are stripped before speech, and the CLI waits 300 ms after successful playback before the next prompt. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/voice/text_to_speech.py">Playback and cancellation</a>.</p>
+<p>The microphone stays closed through normal speech playback. Speaking while AIVA replies does not interrupt this build. The CLI hands off synthesis to a worker and signals cancellation through a shared event. Piper runs as a subprocess using UTF-8 input. A cancelled reply can stop synthesis or abort the dedicated output stream. Normal CLI playback uses a temporary WAV. Basic Markdown heading, bullet, and emphasis markers are stripped before speech, and the CLI waits 300 ms after successful playback before the next prompt. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/voice/text_to_speech.py">Playback and cancellation</a>.</p>
 <h2 id="conversation-and-memory-phrases">Conversation and memory phrases</h2>
 <table>
 <thead>
@@ -109,9 +109,9 @@
 </tr>
 </tbody>
 </table>
-<p>At the main prompt, Enter starts a voice turn. The pending-review phrases are the supported typed shortcuts there. Use the <a href="api.html">HTTP API</a> for general text chat. The CLI atomically replaces its active-session JSON file and recovers from a stale ID when FastAPI returns “Conversation not found” to the streaming request. <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/conversation_history.py">History phrases</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/6357385b391507375a3059e5302d58823ab5afd4/backend/app/services/memory/memory_commands.py">Memory phrases</a>.</p>
+<p>At the main prompt, Enter starts a voice turn. The pending-review phrases are the supported typed shortcuts there. Use the <a href="api.html">HTTP API</a> for general text chat. The CLI atomically replaces its active-session JSON file and recovers from a stale ID when FastAPI returns “Conversation not found” to the streaming request. <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/conversation_history.py">History phrases</a> · <a href="https://github.com/MakomaneTau/AIVA/blob/main/backend/app/services/memory/memory_commands.py">Memory phrases</a>.</p>
 <nav class="pager" aria-label="Previous and next pages"><a rel="previous" href="setup.html"><span>Previous</span>Setup and first run</a><a rel="next" href="tools.html"><span>Next</span>Tools and approvals</a></nav>
-          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/commit/6357385b391507375a3059e5302d58823ab5afd4"><code>6357385b</code></a></footer>
+          <footer class="page-footer">AIVA Milestone 1 <span>·</span> <a href="https://github.com/MakomaneTau/AIVA/tree/main">GitHub</a></footer>
         </article>
         <aside class="page-index"><nav aria-label="On this page"><h2>On this page</h2><ul><li><a href="#a-normal-voice-turn">A normal voice turn</a></li><li><a href="#stop-playback-or-leave-the-cli">Stop playback or leave the CLI</a></li><li><a href="#conversation-and-memory-phrases">Conversation and memory phrases</a></li></ul></nav></aside>
       </div>
