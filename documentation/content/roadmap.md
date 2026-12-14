@@ -29,4 +29,4 @@ The following near-term checks extend the design’s existing sequencing. They a
 | 7. Optional online services | Web search, selected service integrations, and optional online model support. | External data sharing is visible and integrations can be disabled. |
 | 8. Advanced assistant | Scheduling, reminders, richer memory, proactive workflows and additional tools. Optional wake word and private remote access are longer-term design directions. | Each workflow comes with explicit controls, defined permissions, and tests. |
 
-The roadmap derives from **AIVA Software Design Document**, version 1.0, dated 1 December 2026, especially sections 10–17. The [development history](history.html) and [repository guide](reference.html) establish the implementation baseline.
+The roadmap derives from **AIVA Software Design Document**, version 1.0, dated 1 December 2026, especially sections 10–17. The [repository guide](reference.html) describes the implementation baseline.

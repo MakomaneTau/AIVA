@@ -24,7 +24,6 @@ PAGES = (
     ("Under the hood", "data", "Data and memory", "How AIVA stores chats and approvals, recalls relevant facts, and fits model context."),
     ("Under the hood", "api", "API reference", "HTTP routes, request shapes, and the stream events used by the voice client."),
     ("Project record", "testing", "Testing and validation", "Run the automated suite and verify the Windows hardware and approval workflows."),
-    ("Project record", "history", "Development history", "The 51 commits leading from the first repository setup to this snapshot."),
     ("Project record", "reference", "Repository guide", "Find the purpose of every tracked source, test, configuration, and voice asset."),
     ("Project record", "roadmap", "Roadmap", "Carry the design forward from the local prototype to desktop, mobile, and optional integrations."),
 )
@@ -39,10 +38,6 @@ def expand_references(source):
             return SHA
         if kind == "commit":
             return f"[`{SHA[:8]}`]({REPO}/commit/{SHA})"
-        if kind == "history":
-            return f"{REPO}/commits/{SHA}/"
-        if kind == "rev":
-            return f"[`{value}`]({REPO}/commit/{value})"
         if kind == "tree":
             return f"{REPO}/tree/{SHA}/{quote(value)}"
         url = f"{REPO}/blob/{SHA}/{quote(value)}"
