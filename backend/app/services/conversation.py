@@ -1,5 +1,6 @@
 import json
 import re
+from pathlib import Path
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -22,7 +23,10 @@ from app.services.ai.context_window import (
     reference_context,
     select_recent_history,
 )
-from app.services.action_context import ACTION, INVALID_CALL, can_release, checked_text, resolve_action
+from app.services.action_context import (
+    ACTION, INVALID_CALL, MOVE_SOURCE, batch_problem, can_release, checked_text, resolve_action, search_reply,
+)
+from app.services.tools.file_system_tools import MovePreparationError
 from app.services.ai.ollama import OllamaService
 from app.services.ai.tool_schema import convert_registry_to_ollama_tools
 from app.services.conversation_history import ConversationHistory
@@ -65,6 +69,16 @@ class ConversationService:
         answer = self._command_reply(message, session_id, before_message_id=boundary)
         if answer is not None:
             return answer
+        if history and (draft := history[-1].get("move_clarification")):
+            # Only a path choice can resume this draft. Revalidate every action
+            # and issue a new approval before any side effect.
+            choice = re.fullmatch(r"""(?:use |choose )?["']?([^"'\n]+?\.\w+)["']?[.!]?""", message.strip(), re.I)
+            if choice and Path(choice[1]) in [Path(path) for path in draft["choices"]]:
+                selected = Path(choice[1])
+                path = str(selected) if selected.parent != Path(".") else f"./{selected}"
+                return self._prepare_confirmation(
+                    session_id, draft["requests"], draft["prompt"], chosen={draft["index"]: path},
+                )
         return resolve_action(message, history, session_id, self.approvals)
 
     @staticmethod
@@ -95,6 +109,12 @@ class ConversationService:
                 "\nFor a new action, issue a native tool call. Never write the approval prompt, "
                 "tool status or receipt yourself. The backend handles approval and execution. "
                 "Choose a descriptive filename when asked to generate an example file."
+            )
+        if batch_problem(message):
+            system["content"] += (
+                "\nReturn all requested actions together, one native call per action. "
+                "When the user delegates the choice of exercises, choose distinct simple problems, "
+                "filenames and complete code yourself. Use move_file for each move."
             )
         current = {"role": "user", "content": message}
         available = input_budget(self._turn_tools(message)) - message_cost(system) - message_cost(current)
@@ -152,23 +172,76 @@ class ConversationService:
             "approval_request_id": approval.approval_id,
         }
 
-    def _prepare_confirmation(self, session_id: str, requests) -> str | ToolApproval:
+    def _prepare_confirmation(self, session_id: str, requests, prompt: str, *, chosen=None):
+        if problem := batch_problem(prompt, requests):
+            return problem
+        sources = MOVE_SOURCE.findall(prompt)
+        clarification = None
+        destinations = set()
         approvals = []
-        for call in requests:
-            approval = self._prepare_action(session_id, call["tool_name"], call["arguments"], approvals)
+        errors = []
+        for number, call in enumerate(requests, 1):
+            name = call["tool_name"]
+            requested = None
+            if name == "move_file" and sources:
+                parsed = self._parse_tool_arguments(call["arguments"]) or {}
+                model_name = Path(str(parsed.get("source", ""))).name
+                matches = [src for src in sources if Path(Path(src).name) == Path(model_name)]
+                if not matches and len(sources) > 1:
+                    return f"No approval prepared for this request: {prompt}\nI couldn't match the move source {model_name}."
+                requested = matches[0] if matches else sources[0]
+                sources.remove(requested)
+            requested = (chosen or {}).get(number, requested)
+            try:
+                approval = self._prepare_action(session_id, name, call["arguments"], approvals, requested)
+            except MovePreparationError as error:
+                if error.choices:
+                    clarification = {"requests": requests, "index": number, "prompt": prompt, "choices": error.choices}
+                args = self._parse_tool_arguments(call["arguments"])
+                errors.append(f"Action {number}. Move {requested or args['source']} to {args['destination']}. {error}")
+                continue
             if isinstance(approval, str):
-                return approval
-            approvals.append(approval)
+                errors.append(f"Action {number}. {approval}")
+            else:
+                destination = approval.action_details.get("destination")
+                if destination and Path(destination) in destinations:
+                    errors.append(f"Action {number}. Multiple actions target {destination}. Choose separate paths.")
+                    continue
+                if destination:
+                    destinations.add(Path(destination))
+                approvals.append(approval)
+        if errors:
+            reason = " ".join(errors)
+            if len(requests) > 1:
+                ready = " ".join(a.prompt() for a in approvals)
+                reason = f"No approval prepared for this request: {prompt}\n{reason} Other proposals: {ready}"
+            if clarification and len(errors) == 1:
+                return {"role": "assistant", "content": reason, "move_clarification": clarification}
+            return reason
         return ToolApprovalService.group(approvals)
 
-    def _prepare_action(self, session_id: str, tool_name: str, arguments, previous) -> str | ToolApproval:
+    def _prepare_action(self, session_id, tool_name, arguments, previous, requested=None):
         parsed = self._parse_tool_arguments(arguments)
         if parsed is None:
             return f"I couldn't prepare '{tool_name}' for approval. Tool arguments must be a valid JSON object."
+        target = parsed.get("path") or requested or parsed.get("source") or ""
+        label = f"I couldn't prepare '{tool_name}' for {target}."
         try:
-            approval = self.approvals.prepare(session_id, tool_name, parsed, previous=tuple(previous))
-        except (ValueError, OSError, RuntimeError):
-            return f"I couldn't prepare '{tool_name}' for approval. Check the target and try again."
+            options = {"requested_source": requested} if requested else {}
+            approval = self.approvals.prepare(session_id, tool_name, parsed, previous=tuple(previous), **options)
+        except MovePreparationError:
+            raise
+        except (ValueError, OSError, RuntimeError) as error:
+            if str(error) in {"The destination already exists.", "Destination directory does not exist.",
+                              "This file type is not supported.", "File exceeds the 1 MB size limit."}:
+                return f"{label} {error}"
+            if tool_name == "move_file":
+                missing = [key for key in ("source", "destination") if not isinstance(parsed.get(key), str)]
+                if missing:
+                    return f"{label} Missing or invalid {' and '.join(missing)}."
+            if tool_name == "create_file" and not isinstance(parsed.get("content"), str):
+                return f"{label} The proposed file contents are missing."
+            return f"{label} Check the workspace path and arguments and try again."
 
         if approval is None:
             return f"Confirmation is required for '{tool_name}', which currently has no approval prompt."
@@ -201,7 +274,7 @@ class ConversationService:
         self,
         messages: list[dict],
         session_id: str,
-    ) -> str | ToolApproval:
+    ) -> str | ToolApproval | dict:
         """
         Generate a response while allowing the model to call registered tools.
 
@@ -229,13 +302,14 @@ class ConversationService:
             # Check whether any requested tool requires confirmation.
             # Do this before executing any tool in the batch.
             if not self._valid_calls(tool_calls, tools):
-                return INVALID_CALL
+                return batch_problem(prompt, reason=INVALID_CALL) or INVALID_CALL
             requests, _ = self._tool_requests(tool_calls)
             protected = self._protected_calls(requests)
             if protected:
                 if len(protected) == len(requests):
-                    return self._prepare_confirmation(session_id, protected)
-                return self._confirmation_reply(protected[0]["tool_name"])
+                    return self._prepare_confirmation(session_id, protected, prompt)
+                notice = self._confirmation_reply(protected[0]["tool_name"])
+                return batch_problem(prompt, protected, notice) or notice
 
             # Replay only the calls, without unverified narration.
             messages.append(assistant_message | {"content": ""})
@@ -248,6 +322,9 @@ class ConversationService:
                 arguments = function.get("arguments", {})
 
                 result = self._execute_tool(tool_name, arguments)
+
+                if self._standalone_search(prompt, requests):
+                    return search_reply(result)
 
                 # Return the tool result to Ollama.
                 reply = {
@@ -435,6 +512,8 @@ class ConversationService:
         return session_id, turn_id, history
 
     def _store_reply(self, connection, answer):
+        if isinstance(answer, dict) and "move_clarification" in answer:
+            return answer, None
         if isinstance(answer, ToolApproval):
             approval = self.approvals.save(connection, answer)
             if approval is None:
@@ -473,6 +552,11 @@ class ConversationService:
             and fn["name"] in allowed
             for call in calls
         )
+
+    @staticmethod
+    def _standalone_search(prompt, requests):
+        return (len(requests) == 1 and requests[0]["tool_name"] == "search_files"
+                and not re.search(r"\b(?:create|write|move|delete|edit|read|open|and then)\b", prompt, re.I))
 
     def _tool_requests(self, tool_calls):
         requests = []
@@ -610,7 +694,7 @@ class ConversationService:
                                 yield {"type": "token", "content": token, "session_id": session_id}
                             break
                         if not self._valid_calls(tool_calls, tools):
-                            answer = INVALID_CALL
+                            answer = batch_problem(message, reason=INVALID_CALL) or INVALID_CALL
                             break
                         assistant = {"role": "assistant", "content": ""}
                         requests, assistant["tool_calls"] = self._tool_requests(tool_calls)
@@ -619,9 +703,9 @@ class ConversationService:
                         protected = self._protected_calls(requests)
                         confirmation = protected[0]["tool_name"] if protected else None
                         if protected and len(protected) == len(requests):
-                            answer = self._prepare_confirmation(session_id, protected)
+                            answer = self._prepare_confirmation(session_id, protected, message)
                             break
-                        if not protected and raw == safe:
+                        if not protected and raw == safe and not self._standalone_search(message, requests):
                             assistant["content"] = safe
                             for token in remaining:
                                 yield {"type": "token", "content": token, "session_id": session_id}
@@ -629,11 +713,16 @@ class ConversationService:
                         events = self._stream_tool_batch(session_id, turn_id, messages, assistant, requests, confirmation)
                         try:
                             async for event in events:
+                                if event["type"] == "tool_result" and self._standalone_search(message, requests):
+                                    answer = search_reply(event["result"])
                                 yield {**event, "session_id": session_id}
                         finally:
                             await events.aclose()
+                        if answer is not None:
+                            break
                         if confirmation is not None:
-                            answer = self._confirmation_reply(confirmation)
+                            notice = self._confirmation_reply(confirmation)
+                            answer = batch_problem(message, protected, notice) or notice
                             break
                     else:
                         answer = TOOL_ITERATION_LIMIT

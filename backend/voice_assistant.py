@@ -37,6 +37,8 @@ SAFE_APPROVAL_FAILURES = frozenset({
     "The destination already exists.",
     "The folder or path already exists.",
     "Destination already exists.",
+    "Source file is missing. Request a fresh approval for a different path.",
+    "Source must be an existing file.",
     "Destination directory does not exist.",
     "The file changed while preparing the edit.",
 })
@@ -405,7 +407,13 @@ class AIVAVoiceAssistant:
         print(f"{recorded.tool_name} [{recorded.status}]")
         if recorded.tool_name == "batch" and recorded.result:
             lines = []
+            actions = recorded.actions()
             for number, result in enumerate(recorded.result["result"], 1):
+                action = actions[number - 1]
+                args = action.arguments
+                target = args.get("path") or args.get("app_name") or ""
+                if action.tool_name == "move_file":
+                    target = f"{args['source']} to {args['destination']}"
                 if result.get("skipped"):
                     status = "skipped"
                 elif result["success"]:
@@ -413,8 +421,9 @@ class AIVAVoiceAssistant:
                 elif notice := approval_failure(result):
                     status = f"failed. {notice}"
                 else:
-                    status = "failed"
-                lines.append(f"Action {number}, {result['tool'].replace('_', ' ')}, {status}.")
+                    status = "failed. I couldn't verify the target or complete the action"
+                label = action.tool_name.replace("_", " ")
+                lines.append(f"Action {number}, {label} {target}, {status.rstrip('.')}.")
             outcome = " ".join(lines)
             print(outcome)
             self.speak(outcome)
@@ -433,6 +442,8 @@ class AIVAVoiceAssistant:
                 }.get(recorded.tool_name, "The action succeeded.")
             case "failed":
                 outcome = approval_failure(recorded.result or {}) or "The action failed. Check the target before trying again."
+                if recorded.tool_name == "move_file":
+                    outcome = f"Move {approval.arguments['source']} to {approval.arguments['destination']} failed. {outcome}"
             case "rejected":
                 outcome = "Request rejected. I didn't run the action."
             case "expired":

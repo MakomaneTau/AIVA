@@ -75,7 +75,13 @@ YESTERDAY_REQUEST = re.compile(
     rf"(?: (?P<active_after>in this {THREAD}))?(?: please)?"
 )
 DISCUSSION_REQUEST = re.compile(r"what did we (?:discuss|talk) about (?P<topic>.+?)(?: please)?")
+DISCUSSION_TIME = re.compile(
+    r"(?:when|where|did) (?:did |have )?we (?:discuss(?:ed)?|talk(?:ed)? about|speak about)"
+    r"(?: (?P<topic>.*?))?(?P<saved> in (?:a |an |the )?(?:previous|another|other|earlier|saved) (?:chat|conversation))?"
+    r"(?: please)?"
+)
 HISTORY_REQUESTS = (
+    DISCUSSION_TIME,
     TOPIC_REQUEST, LIST_REQUEST, TITLE_REQUEST, LATEST_REQUEST, CONTINUATION_REQUEST,
     COUNTED_PROMPTS, LAST_REQUEST, FIRST_QUESTION, PREVIOUS_RESPONSE, YESTERDAY_REQUEST, DISCUSSION_REQUEST,
 )
@@ -206,6 +212,13 @@ class ConversationHistory:
         if yesterday := YESTERDAY_REQUEST.fullmatch(request):
             active = session_id if yesterday["active"] or yesterday["active_after"] else None
             return self._yesterday(active, before_message_id)
+        if timing := DISCUSSION_TIME.fullmatch(request):
+            topic = timing["topic"] or ""
+            if topic in {"", "it", "that", "this", "this before", "that before", "it before"}:
+                return "I can't verify which discussion you mean. Which topic should I look up?"
+            if timing["saved"]:
+                return self._discussion(topic, before_message_id, exclude=session_id)
+            return self._discussion(topic, before_message_id, active=session_id)
         if discussion := DISCUSSION_REQUEST.fullmatch(request):
             return self._discussion(discussion["topic"], before_message_id)
         if topic_match := TOPIC_REQUEST.fullmatch(request):
@@ -345,8 +358,12 @@ class ConversationHistory:
             return f"I found no questions or requests from {yesterday} in {scope}."
         return "\n".join([f"Questions and requests from {yesterday}.", *matches])
 
-    def _discussion(self, topic: str, before_message_id: int) -> str:
-        matches = self._search(topic, None, limit=5, strict=True, before_message_id=before_message_id)
+    def _discussion(self, topic, before_message_id, *, active=None, exclude=None):
+        matches = self._search(
+            topic, exclude, limit=5, strict=True, before_message_id=before_message_id, discussion_session=active,
+        )
+        if active and not matches:
+            return "I can't verify that discussion in this conversation."
         if not matches:
             return f"I couldn’t find a saved discussion about “{topic}”."
         terms = set(search_terms(topic))
@@ -466,6 +483,7 @@ class ConversationHistory:
         active_context_before_id: int | None = None,
         strict: bool = False,
         distinct: str | None = None,
+        discussion_session: str | None = None,
     ) -> list[tuple[int, _SavedTurn]]:
         query_words = tuple(word for word in search_terms(topic) if strict or word not in FOLLOW_UP_WORDS)
         if not query_words or limit < 1:
@@ -481,6 +499,12 @@ class ConversationHistory:
         def matches(connection):
             connection.create_function("has_history_term", 1, has_history_term)
             for turn in self._candidate_turns(connection, exclude, before_message_id, active_context_before_id):
+                if discussion_session and (
+                    turn.session_id != discussion_session or not turn.assistant
+                    or re.search(r"\b(?:search|find|locate|list)\b", turn.user, re.I)
+                    or turn.assistant.startswith(("I found no match for", "I found these workspace files."))
+                ):
+                    continue
                 if not strict and not turn.assistant:
                     continue
                 user_words = search_terms(turn.user)

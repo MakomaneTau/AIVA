@@ -11,7 +11,7 @@ from app.core.timings import get_timings
 from app.database.connection import get_db_connection, insert_messages
 from app.schemas.approval import ApprovalDecision, ToolAction, ToolApproval
 from app.services.tools.executor import ToolExecutor
-from app.services.tools.file_system_tools import CreateFileTool
+from app.services.tools.file_system_tools import CreateFileTool, MoveFileTool, resolve_move
 from app.services.tools.validator import ToolArgumentValidator
 
 
@@ -25,7 +25,7 @@ class ToolApprovalService:
 
     @staticmethod
     def _details(tool, arguments, previous):
-        if isinstance(tool, CreateFileTool):
+        if isinstance(tool, (CreateFileTool, MoveFileTool)):
             folders = tuple(
                 Path(action.action_details["destination"])
                 for action in previous if action.tool_name == "create_folder"
@@ -33,12 +33,16 @@ class ToolApprovalService:
             return tool.approval_details(arguments, planned_folders=folders)
         return tool.approval_details(arguments)
 
-    def prepare(self, session_id: str, tool_name: str, arguments: dict, *, previous=()) -> ToolApproval | None:
+    def prepare(
+        self, session_id: str, tool_name: str, arguments: dict, *, previous=(), requested_source=None,
+    ) -> ToolApproval | None:
         tool = self.executor.registry.get(tool_name)
         if tool is None or not tool.requires_confirmation:
             return None
 
         ToolArgumentValidator.validate(tool.input_schema, arguments)
+        if isinstance(tool, MoveFileTool):
+            arguments = resolve_move(arguments, requested_source)
         details = self._details(tool, arguments, previous)
         if details is None:
             return None

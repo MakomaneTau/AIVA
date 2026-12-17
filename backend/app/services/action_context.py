@@ -24,11 +24,55 @@ CLAIM = re.compile(
 )
 
 
+MOVE_SOURCE = re.compile(
+    r"""\bmove\s+(?:the\s+)?(?:file\s+)?["']?([^"'\n]+?\.[\w-]+)["']?\s+(?:in(?:to)?|to)\b""", re.I,
+)
+FILE_COUNT = re.compile(
+    r"\b(?:create|make|write|generate)\s+(two|three|four|[2-9])\s+(?:\w+\s+){0,3}(?:scripts|files)\b", re.I,
+)
+
+
+def batch_problem(prompt, requests=(), reason=None):
+    """Do not offer a subset as approval for a compound file request."""
+    moves = MOVE_SOURCE.findall(prompt)
+    count = FILE_COUNT.search(prompt)
+    if not moves or (not count and len(moves) < 2):
+        return None
+    words = {"two": 2, "three": 3, "four": 4}
+    expected = int(words.get(count[1].lower(), count[1])) if count else 0
+    names = [r["tool_name"] for r in requests]
+    issues = []
+    if expected and names.count("create_file") != expected:
+        issues.append(f"Expected {expected} file proposals, received {names.count('create_file')}.")
+    if names.count("move_file") != len(moves):
+        issues.append(f"Expected {len(moves)} move proposals for {', '.join(moves)}, received {names.count('move_file')}.")
+    if reason:
+        issues.append(reason)
+    if issues:
+        return f"No approval prepared for this request: {prompt}\n" + " ".join(issues)
+
+
+def search_reply(result):
+    if not result.get("success"):
+        return "I couldn't verify the workspace search."
+    data = result["result"]
+    if data["results"]:
+        return "I found these workspace files. " + ", ".join(data["results"])
+    answer = f"I found no match for {data['query']}."
+    if data.get("suggestions"):
+        answer += " Possible filename corrections: " + ", ".join(data["suggestions"])
+    return answer
+
+
 def checked_text(prompt, text):
+    if problem := batch_problem(prompt):
+        return problem
     if not isinstance(text, str) or not text.strip():
         return INVALID_CALL
     if re.search(r"\b(?:actual (?:output|result)|execution (?:output|result)|I (?:ran|executed))\b", text, re.I):
         return NO_RESULT
+    if re.search(r"\b(?:we (?:previously )?(?:discussed|talked about)|I remember (?:it|that|our|the)|you mentioned earlier)\b", text, re.I):
+        return "I can't verify that reference in this conversation."
     if CLAIM.search(text):
         return NO_RESULT
     if ACTION.search(prompt) and not re.match(r"^(?:how (?:do|can|would) I|how to|explain how)\b", prompt, re.I):
@@ -44,6 +88,8 @@ def checked_text(prompt, text):
 
 def can_release(prompt, text):
     """Allow neutral conversation to progress at sentence boundaries."""
+    if re.search(r"\b(?:find|locate|search)\b", prompt, re.I):
+        return False
     if not (re.search(r"[.!?]\s*$", text) or re.fullmatch(r"[\w-]+", text)):
         return False
     return not ACTION.search(prompt) and checked_text(prompt, text) == text
@@ -140,7 +186,7 @@ def matching_actions(records, query, run, pending_only):
 
 
 def resolve_action(message, history, session, approvals):
-    query = " ".join(message.casefold().replace("\u2019", "'").split()).rstrip(".!?")
+    query = " ".join(message.casefold().replace("’", "'").split()).rstrip(".!?")
     executor = approvals.executor
     if answer := capabilities(query, executor.registry):
         return answer

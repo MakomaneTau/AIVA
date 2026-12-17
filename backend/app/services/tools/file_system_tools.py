@@ -1,6 +1,7 @@
 import hashlib
 import os
 import shutil
+from difflib import SequenceMatcher
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
@@ -102,6 +103,72 @@ class ListDirectoryTool(BaseTool):
         }
 
 
+class MovePreparationError(ValueError):
+    """A user-facing problem with a validated workspace target."""
+
+    def __init__(self, message, choices=()):
+        super().__init__(message)
+        self.choices = [str(path) for path in choices]
+
+
+def workspace_files():
+    root = resolve_workspace_path(".")
+
+    def fail(error):
+        raise error
+
+    for current, directories, files in os.walk(root, onerror=fail, followlinks=False):
+        parent = Path(current)
+        directories[:] = [
+            name for name in directories
+            if not (parent / name).is_symlink() and not (parent / name).is_junction()
+        ]
+        for name in files:
+            path = parent / name
+            if not path.is_symlink() and path.is_file():
+                yield path.relative_to(root)
+
+
+def similar_name(query: Path, candidate: Path) -> bool:
+    if query.suffix and Path(query.suffix) != Path(candidate.suffix):
+        return False
+    expected = os.path.normcase(query.stem)
+    actual = os.path.normcase(candidate.stem)
+    return len(expected) >= 5 and SequenceMatcher(None, expected, actual).ratio() >= 0.8
+
+
+def resolve_move(arguments, requested=None):
+    """Discover candidates only before approval. Execution uses the frozen paths."""
+    if requested:
+        resolve_workspace_path(arguments["source"])
+    supplied = requested or arguments["source"]
+    source = resolve_workspace_path(supplied)
+    destination = resolve_workspace_path(arguments["destination"])
+    root = WORKSPACE.resolve()
+    original = Path(supplied)
+    explicit = supplied != original.name
+    if not explicit or not source.is_file():
+        exact, close = [], []
+        for path in workspace_files():
+            if Path(path.name) == Path(original.name):
+                exact.append(path)
+            elif similar_name(original, path):
+                close.append(path)
+        candidates = sorted(exact or close)
+        choices = ", ".join(map(str, candidates[:10]))
+        if explicit or not candidates:
+            hint = f" Possible matches: {choices}. Which path do you mean?" if choices else ""
+            raise MovePreparationError(f"Source {original} is missing." + hint, candidates[:10])
+        if len(candidates) != 1:
+            raise MovePreparationError(f"Which source do you mean for {original}? {choices}", candidates[:10])
+        source = resolve_workspace_path(str(candidates[0]))
+    if destination.is_dir():
+        destination = destination / source.name
+    elif Path(destination.name) in (Path(original.name), Path(Path(arguments["source"]).name)):
+        destination = destination.with_name(source.name)
+    return {"source": str(source.relative_to(root)), "destination": str(destination.relative_to(root))}
+
+
 class SearchFilesTool(BaseTool):
     name = "search_files"
     description = "Searches for files by name inside the AIVA workspace."
@@ -122,34 +189,18 @@ class SearchFilesTool(BaseTool):
             raise ValueError("A search query is required.")
 
         query = query.strip().lower()
-        root = resolve_workspace_path(".")
-
-        results = []
-
-        for current, directories, files in os.walk(
-            root, followlinks=False
-        ):
-            # Do not traverse symbolic-link directories.
-            directories[:] = [
-                name for name in directories
-                if not (Path(current) / name).is_symlink()
-            ]
-
-            for filename in files:
-                file_path = Path(current) / filename
-
-                if file_path.is_symlink():
-                    continue
-
-                if query in filename.lower():
-                    results.append(
-                        str(file_path.relative_to(root))
-                    )
+        results, suggestions = [], []
+        for path in workspace_files():
+            if query in path.name.lower():
+                results.append(str(path))
+            elif similar_name(Path(query), path):
+                suggestions.append(str(path))
 
         return {
             "query": query,
             "results": results[:100],
             "total_found": len(results),
+            "suggestions": [] if results else sorted(suggestions)[:10],
         }
 
 
@@ -393,8 +444,14 @@ class MoveFileTool(BaseTool):
             resolve_workspace_path(arguments.get("destination")),
         )
 
-    def approval_details(self, arguments: dict[str, Any]) -> dict[str, str]:
+    def approval_details(self, arguments, *, planned_folders=()) -> dict[str, str]:
         source, destination = self._paths(arguments)
+        if not source.is_file():
+            raise MovePreparationError("Source file is missing. Request a fresh approval for a different path.")
+        if destination.exists():
+            raise MovePreparationError("Destination already exists.")
+        if not destination.parent.is_dir() and destination.parent not in planned_folders:
+            raise MovePreparationError("Destination directory does not exist.")
         return {
             "workspace": str(WORKSPACE.resolve()),
             "source": str(source),
