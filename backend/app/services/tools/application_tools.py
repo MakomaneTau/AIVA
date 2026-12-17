@@ -99,6 +99,12 @@ class ApplicationLauncherTool(BaseTool):
 
         return None
 
+    def available_applications(self) -> list[str]:
+        return [
+            name for name in self.input_schema["properties"]["app_name"]["enum"]
+            if name in self.ALLOWED_APPLICATIONS and self._resolve_application(name)
+        ]
+
     def _application_target(self, arguments: dict[str, Any]) -> tuple[str, str]:
         if not isinstance(arguments, dict):
             raise ValueError("Arguments must be an object.")

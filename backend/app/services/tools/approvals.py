@@ -69,7 +69,42 @@ class ToolApprovalService:
         })
 
     @staticmethod
-    def save(connection: sqlite3.Connection, approval: ToolApproval) -> None:
+    def _targets(approval):
+        targets = set()
+        for action in approval.actions():
+            details = action.action_details
+            path = details.get("destination") or details.get("path") or details.get("executable")
+            if path:
+                targets.add((action.tool_name, Path(path)))
+        return targets
+
+    def records(self, session_id: str) -> list[ToolApproval]:
+        with get_db_connection() as connection:
+            return [self._from_row(row) for row in connection.execute(
+                "SELECT * FROM tool_approvals WHERE session_id = ? ORDER BY created_at DESC, rowid DESC",
+                (session_id,),
+            )]
+
+    def save(self, connection: sqlite3.Connection, approval: ToolApproval) -> ToolApproval | None:
+        # Caller already holds the SQLite write lock. Recheck after model latency.
+        self.expire_pending(connection, approval.session_id)
+        rows = connection.execute(
+            """SELECT * FROM tool_approvals WHERE session_id = ?
+               AND (status IN ('pending','executing') OR approval_id = ?)
+               ORDER BY status = 'executing' DESC""",
+            (approval.session_id, approval.approval_id),
+        )
+        targets = self._targets(approval)
+        for row in rows:
+            existing = self._from_row(row)
+            if existing.approval_id == approval.approval_id or (
+                existing.arguments == approval.arguments and existing.action_details == approval.action_details
+            ):
+                return existing
+            if targets.intersection(self._targets(existing)):
+                # A different payload must never silently replace a reviewed proposal.
+                return existing if existing.status == "executing" else None
+
         connection.execute(
             """
             INSERT INTO tool_approvals (
@@ -85,6 +120,7 @@ class ToolApprovalService:
         )
         if timings := get_timings():
             timings.link_approval(approval.approval_id)
+        return approval
 
     @staticmethod
     def _from_row(row: sqlite3.Row) -> ToolApproval:
@@ -232,9 +268,11 @@ class ToolApprovalService:
 
     def _check_action(self, action: ToolAction, previous=()) -> str | None:
         tool = self.executor.registry.get(action.tool_name)
+        details = dict(action.action_details)
+        details.pop("previous_status", None)
         try:
             if (tool is None or not tool.requires_confirmation
-                    or self._details(tool, action.arguments, previous) != action.action_details):
+                    or self._details(tool, action.arguments, previous) != details):
                 return "The action details changed after the request was created."
         except (ValueError, OSError, RuntimeError) as error:
             return str(error)

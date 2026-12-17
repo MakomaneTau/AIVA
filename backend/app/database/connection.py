@@ -176,5 +176,8 @@ def get_messages(
             message.update({key: metadata[key] for key in MODEL_MESSAGE_FIELDS if key in metadata})
             if include_ids:
                 message["id"] = row["id"]
+                for key in ("approval_request_id", "approval_status"):
+                    if key in metadata:
+                        message[key] = metadata[key]
         messages.append(message)
     return messages

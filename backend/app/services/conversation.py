@@ -1,4 +1,5 @@
 import json
+import re
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -21,6 +22,7 @@ from app.services.ai.context_window import (
     reference_context,
     select_recent_history,
 )
+from app.services.action_context import ACTION, INVALID_CALL, can_release, checked_text, resolve_action
 from app.services.ai.ollama import OllamaService
 from app.services.ai.tool_schema import convert_registry_to_ollama_tools
 from app.services.conversation_history import ConversationHistory
@@ -59,10 +61,43 @@ class ConversationService:
             return answer
         return self.memory_commands.handle_command(message)
 
+    def _local_reply(self, message, session_id, history, boundary):
+        answer = self._command_reply(message, session_id, before_message_id=boundary)
+        if answer is not None:
+            return answer
+        return resolve_action(message, history, session_id, self.approvals)
+
+    @staticmethod
+    def _without_receipts(history):
+        # Keep the original user turn paired with a neutral acknowledgement.
+        cleaned = []
+        for item in history:
+            if item.get("approval_request_id"):
+                item = item | {"content": "That earlier proposal is handled separately."}
+            elif item.get("approval_status"):
+                item = item | {"content": f"Earlier decision status was {item['approval_status']}."}
+            cleaned.append(item)
+        return cleaned
+
+    def _turn_tools(self, message):
+        # Avoid repeating an earlier folder request when generating a single new file.
+        if (re.search(r"\b(?:create|write|make)\b[^.?!]*\bfile\b", message, re.I)
+                and not re.search(r"\b(?:and|then|folder|directory|read|list|search|move|delete|open)\b", message, re.I)):
+            return [tool for tool in self.ollama_tools if tool["function"]["name"] == "create_file"]
+        return self.ollama_tools
+
     def _model_messages(self, message: str, session_id: str, history: list[dict]) -> list[dict]:
         system = {"role": "system", "content": AIVA_SYSTEM_PROMPT}
+        if ACTION.search(message):
+            # Do not teach Ollama to imitate backend approval receipts on new requests.
+            history = self._without_receipts(history)
+            system["content"] += (
+                "\nFor a new action, issue a native tool call. Never write the approval prompt, "
+                "tool status or receipt yourself. The backend handles approval and execution. "
+                "Choose a descriptive filename when asked to generate an example file."
+            )
         current = {"role": "user", "content": message}
-        available = input_budget(self.ollama_tools) - message_cost(system) - message_cost(current)
+        available = input_budget(self._turn_tools(message)) - message_cost(system) - message_cost(current)
         reference_budget = min(1200, max(0, available // 4))
         recent = select_recent_history(history, available - reference_budget)
         if reference_budget >= 100:
@@ -107,7 +142,7 @@ class ConversationService:
 
     @staticmethod
     def _approval_reply(approval: ToolApproval) -> str:
-        return f"Approval required. {approval.action_details['prompt']}"
+        return f"Approval required. {approval.prompt()}"
 
     @staticmethod
     def _approval_message(approval: ToolApproval) -> dict:
@@ -173,24 +208,28 @@ class ConversationService:
         Tool calls are executed by the backend, never directly by the model.
         """
 
+        prompt = messages[-1]["content"]
+        tools = self._turn_tools(prompt)
         for _ in range(self.max_tool_iterations):
-            request_messages = fit_model_request(messages, self.ollama_tools)
+            request_messages = fit_model_request(messages, tools)
             if request_messages is None:
                 return CONTEXT_LIMIT_REPLY
             with measure("model"):
                 assistant_message = await self.ai.generate_response_with_tools(
                     messages=request_messages,
-                    tools=self.ollama_tools,
+                    tools=tools,
                 )
 
             tool_calls = assistant_message.get("tool_calls") or []
 
             # The model has returned an ordinary text response.
             if not tool_calls:
-                return assistant_message.get("content", "")
+                return checked_text(prompt, assistant_message.get("content"))
 
             # Check whether any requested tool requires confirmation.
             # Do this before executing any tool in the batch.
+            if not self._valid_calls(tool_calls, tools):
+                return INVALID_CALL
             requests, _ = self._tool_requests(tool_calls)
             protected = self._protected_calls(requests)
             if protected:
@@ -198,8 +237,8 @@ class ConversationService:
                     return self._prepare_confirmation(session_id, protected)
                 return self._confirmation_reply(protected[0]["tool_name"])
 
-            # Preserve the assistant's original tool-call message.
-            messages.append(assistant_message)
+            # Replay only the calls, without unverified narration.
+            messages.append(assistant_message | {"content": ""})
 
             # Execute each requested tool.
             for tool_call in tool_calls:
@@ -252,16 +291,10 @@ class ConversationService:
                 history = get_messages(connection, session_id, include_ids=True, recent_turns=RECENT_TURNS)
             before_message_id = next_message_boundary(connection)
 
-        approval = None
-        answer = self._command_reply(message, session_id, before_message_id=before_message_id)
+        answer = self._local_reply(message, session_id, history, before_message_id)
         if answer is None:
             messages = self._model_messages(message, session_id, history)
-            result = await self._generate_with_tools(messages, session_id)
-            if isinstance(result, ToolApproval):
-                approval = result
-                answer = self._approval_reply(approval)
-            else:
-                answer = result
+            answer = await self._generate_with_tools(messages, session_id)
 
         with get_db_connection() as connection:
             now = datetime.now(timezone.utc).isoformat()
@@ -294,10 +327,9 @@ class ConversationService:
                     raise HTTPException(status_code=404, detail="Conversation not found")
 
             turn_id = insert_messages(connection, session_id, [{"role": "user", "content": message}], now)
-            reply = self._approval_message(approval) if approval else {"role": "assistant", "content": answer}
+            reply, approval = self._store_reply(connection, answer)
+            answer = reply["content"]
             insert_messages(connection, session_id, [reply], now, turn_id=turn_id)
-            if approval is not None:
-                self.approvals.save(connection, approval)
 
         response = self._chat_result(session_id, answer)
         if approval is not None:
@@ -402,7 +434,21 @@ class ConversationService:
             )
         return session_id, turn_id, history
 
-    def _save_stream_messages(self, session_id, turn_id, messages, *, approval=None):
+    def _store_reply(self, connection, answer):
+        if isinstance(answer, ToolApproval):
+            approval = self.approvals.save(connection, answer)
+            if approval is None:
+                return {
+                    "role": "assistant",
+                    "content": "A different proposal for that target is pending. Please review pending approvals first.",
+                }, None
+            if approval.status == "pending":
+                return self._approval_message(approval), approval
+            answer = ("The outcome is unconfirmed. I won't repeat this action."
+                      if approval.status == "executing" else "That request is no longer pending. Please check its status.")
+        return {"role": "assistant", "content": answer}, None
+
+    def _save_stream_messages(self, session_id, turn_id, messages, *, answer=None):
         now = datetime.now(timezone.utc).isoformat()
         with get_db_connection() as connection:
             updated = connection.execute(
@@ -410,11 +456,23 @@ class ConversationService:
                 (now, session_id),
             )
             if updated.rowcount:
+                if answer is not None:
+                    reply, approval = self._store_reply(connection, answer)
+                    insert_messages(connection, session_id, [reply], now, turn_id=turn_id)
+                    return reply["content"], approval
                 insert_messages(connection, session_id, messages, now, turn_id=turn_id)
-                if approval is not None:
-                    self.approvals.save(connection, approval)
-            elif approval is not None:
+            elif answer is not None:
                 raise HTTPException(status_code=404, detail="Conversation not found")
+
+    @staticmethod
+    def _valid_calls(calls, tools):
+        allowed = {tool["function"]["name"] for tool in tools}
+        return isinstance(calls, list) and all(
+            isinstance(call, dict) and isinstance(fn := call.get("function"), dict)
+            and isinstance(fn.get("name"), str) and fn["name"].strip() and "arguments" in fn
+            and fn["name"] in allowed
+            for call in calls
+        )
 
     def _tool_requests(self, tool_calls):
         requests = []
@@ -502,58 +560,71 @@ class ConversationService:
         await anyio.lowlevel.checkpoint()
 
         content = []
+        released = 0
         timings = get_timings()
 
         try:
             try:
-                answer = self._command_reply(message, session_id, before_message_id=turn_id)
+                answer = self._local_reply(message, session_id, history, turn_id)
                 if answer is None:
                     messages = self._model_messages(message, session_id, history)
+                    tools = self._turn_tools(message)
                     for _ in range(self.max_tool_iterations):
-                        request_messages = fit_model_request(messages, self.ollama_tools)
+                        request_messages = fit_model_request(messages, tools)
                         if request_messages is None:
                             answer = CONTEXT_LIMIT_REPLY
                             break
                         thinking = []
                         tool_calls = []
                         with measure("model"):
-                            chunks = self.ai.generate_stream_with_tools(request_messages, self.ollama_tools)
+                            chunks = self.ai.generate_stream_with_tools(request_messages, tools)
                             try:
                                 async for chunk in chunks:
-                                    tool_calls.extend(chunk.get("tool_calls") or [])
+                                    calls = chunk.get("tool_calls") or []
+                                    tool_calls.extend(calls if isinstance(calls, list) else [None])
                                     if chunk.get("thinking"):
                                         thinking.append(chunk["thinking"])
                                     if token := chunk.get("content"):
                                         if timings and isinstance(token, str) and token.strip():
                                             timings.mark_model_text()
+                                        if not isinstance(token, str):
+                                            raise ValueError("Invalid model text")
                                         content.append(token)
-                                        yield {"type": "token", "content": token, "session_id": session_id}
+                                        if not tool_calls and can_release(message, "".join(content)):
+                                            while released < len(content):
+                                                released += 1
+                                                yield {"type": "token", "content": content[released - 1], "session_id": session_id}
                             finally:
                                 with anyio.CancelScope(shield=True):
                                     await chunks.aclose()
 
-                        assistant = {"role": "assistant", "content": "".join(content)}
+                        # Discard buffered prose when a protected call arrives.
+                        remaining, released = content[released:], 0
+                        tokens, content = content, []
+                        raw = "".join(tokens)
+                        safe = checked_text(message, raw)
                         if not tool_calls:
+                            assistant = {"role": "assistant", "content": safe}
                             self._save_stream_messages(session_id, turn_id, [assistant])
-                            content.clear()
+                            for token in (remaining if raw == safe else [safe]):
+                                yield {"type": "token", "content": token, "session_id": session_id}
                             break
-
+                        if not self._valid_calls(tool_calls, tools):
+                            answer = INVALID_CALL
+                            break
+                        assistant = {"role": "assistant", "content": ""}
                         requests, assistant["tool_calls"] = self._tool_requests(tool_calls)
                         if thinking:
                             assistant["thinking"] = "".join(thinking)
                         protected = self._protected_calls(requests)
                         confirmation = protected[0]["tool_name"] if protected else None
-                        content.clear()
                         if protected and len(protected) == len(requests):
-                            result = self._prepare_confirmation(session_id, protected)
-                            if isinstance(result, ToolApproval):
-                                self._save_stream_messages(
-                                    session_id, turn_id, [self._approval_message(result)], approval=result,
-                                )
-                                yield {"type": "tool.approval_required", **result.model_dump(mode="json")}
-                            else:
-                                answer = result
+                            answer = self._prepare_confirmation(session_id, protected)
                             break
+                        if not protected and raw == safe:
+                            assistant["content"] = safe
+                            for token in remaining:
+                                yield {"type": "token", "content": token, "session_id": session_id}
 
                         events = self._stream_tool_batch(session_id, turn_id, messages, assistant, requests, confirmation)
                         try:
@@ -568,13 +639,20 @@ class ConversationService:
                         answer = TOOL_ITERATION_LIMIT
 
                 if answer is not None:
-                    self._save_stream_messages(session_id, turn_id, [{"role": "assistant", "content": answer}])
-                    yield {"type": "token", "content": answer, "session_id": session_id}
-            finally:
-                if content:
+                    text, approval = self._save_stream_messages(session_id, turn_id, [], answer=answer)
+                    if approval:
+                        yield {"type": "tool.approval_required", **approval.model_dump(mode="json")}
+                    else:
+                        yield {"type": "token", "content": text, "session_id": session_id}
+            except BaseException as exc:
+                partial = "".join(content)
+                if partial and checked_text(message, partial) == partial:
                     self._save_stream_messages(session_id, turn_id, [
-                        {"role": "assistant", "content": "".join(content), "interrupted": True},
+                        {"role": "assistant", "content": partial, "interrupted": True},
                     ])
+                    if isinstance(exc, Exception) and released < len(content):
+                        yield {"type": "token", "content": "".join(content[released:]), "session_id": session_id}
+                raise
         except Exception as error:
             _, error_message = public_chat_error(error)
         else:

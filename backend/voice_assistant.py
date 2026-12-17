@@ -1,6 +1,7 @@
 
 import argparse
 import json
+import re
 import sys
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -39,6 +40,14 @@ SAFE_APPROVAL_FAILURES = frozenset({
     "Destination directory does not exist.",
     "The file changed while preparing the edit.",
 })
+
+
+def spoken_reply(text: str) -> str:
+    """Keep code, commands and structured payloads on screen."""
+    plain = re.sub(r"`{3}.*?(?:`{3}|$)", " See the terminal for the example. ", text, flags=re.S)
+    plain = re.sub(r"(?m)^\s*(?:[{\[]|def |class |python |import |from \w+ import ).*$", "", plain)
+    plain = re.sub(r"\b[a-z]+(?:_[a-z]+)+\b", lambda m: m[0].replace("_", " "), plain)
+    return plain.strip() or "See the terminal for details."
 
 
 def escape_pressed() -> bool:
@@ -338,7 +347,7 @@ class AIVAVoiceAssistant:
             else:
                 print(f"You: {reply or '[silence]'}")
                 # Match the entire reply so a qualification cannot authorize an action.
-                words = " ".join(reply.casefold().strip().rstrip(".!").replace(",", " ").split())
+                words = " ".join((reply or "").casefold().strip().rstrip(".!").replace(",", " ").split())
                 if words in ("yes", "yes please", "approve", "i approve"):
                     return "approve"
                 if words in ("no", "no thank you", "no thanks", "reject", "i reject", "cancel"):
@@ -368,7 +377,7 @@ class AIVAVoiceAssistant:
                 print(f"Proposed contents for {action.arguments['path']}:")
                 for line in action.arguments["content"].split("\n"):
                     print("|", "".join(c if c.isprintable() or c == "\t" else ascii(c)[1:-1] for c in line))
-        decision = self._ask_approval(approval.action_details["prompt"])
+        decision = self._ask_approval(approval.prompt())
         if decision is None:
             print("Approval is still pending.")
             return
@@ -378,7 +387,8 @@ class AIVAVoiceAssistant:
             response = httpx.post(url, json={"decision": decision}, timeout=30.0, **timing_request_options())
             response.raise_for_status()
             recorded = ToolApproval.model_validate(response.json())
-            if (recorded.approval_id, recorded.session_id) != (approval.approval_id, approval.session_id):
+            if (recorded.approval_id != approval.approval_id or recorded.session_id != approval.session_id
+                    or recorded.tool_name != approval.tool_name or recorded.arguments != approval.arguments):
                 raise ValueError("The backend returned a different approval.")
         except httpx.HTTPStatusError as error:
             print(f"Approval decision failed (HTTP {error.response.status_code}).")
@@ -389,6 +399,9 @@ class AIVAVoiceAssistant:
             self.speak("I couldn't verify the outcome of that request.")
             return
 
+        if recorded.status == "succeeded" and (recorded.result or {}).get("success") is not True:
+            self.speak("I couldn't verify the outcome of that request.")
+            return
         print(f"{recorded.tool_name} [{recorded.status}]")
         if recorded.tool_name == "batch" and recorded.result:
             lines = []
@@ -520,7 +533,7 @@ class AIVAVoiceAssistant:
                     answer = self.process_message(user_message)
 
                     if answer:
-                        self.speak(answer)
+                        self.speak(spoken_reply(answer))
 
         except (KeyboardInterrupt, EOFError):
             print("\nShutting down AIVA...")

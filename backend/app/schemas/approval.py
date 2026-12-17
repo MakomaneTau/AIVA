@@ -30,6 +30,11 @@ class ToolApproval(ToolAction):
     decided_at: datetime | None = None
     result: dict[str, Any] | None = None
 
+    def prompt(self) -> str:
+        previous = self.action_details.get("previous_status")
+        prefix = f"The earlier request was {previous}. " if previous else ""
+        return prefix + self.action_details["prompt"]
+
     def actions(self) -> list[ToolAction]:
         if self.tool_name == "batch":
             return [ToolAction.model_validate(item) for item in self.arguments["actions"]]
